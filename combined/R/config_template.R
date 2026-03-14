@@ -2,9 +2,17 @@
 # PIPELINE CONFIGURATION TEMPLATE
 # ============================================================================
 # This is a TEMPLATE file. To use:
-#   1. Copy this file to config.R:  cp config_template.R config.R
-#   2. Edit config.R with YOUR dataset-specific paths and parameters
-#   3. Run the pipeline: Rscript run_pipeline.R
+#   1. Copy this file to your dataset-specific config folder, e.g.:
+#        cp combined/R/config_template.R /path/to/configs/E7.5_rep1/config.R
+#   2. Edit that copy with YOUR dataset-specific paths and parameters
+#   3. Point the pipeline to it via environment variable:
+#        export SCMULTIPREDICT_CONFIG=/path/to/configs/E7.5_rep1/config.R
+#   4. Run steps directly, e.g.:
+#        Rscript combined/R/02b_select_target_genes.R
+#
+# One config per dataset. To run with different sensitivity parameters,
+# change K_NEIGHBORS / GENE_WINDOW_KB / N_HVG_FEATURES in the same config
+# and re-run — the output folders rename themselves automatically.
 #
 # DO NOT edit this template directly - keep it as a reference.
 # ============================================================================
@@ -35,6 +43,9 @@ INPUT_FRAGMENTS <- "E7.5_rep2_fragments.sorted.tsv.gz"
 # ============================================================================
 # SECTION 3: OUTPUT DIRECTORIES
 # ============================================================================
+# Path to the cloned scMultiPreDICT repository — required for SLURM job generation
+REPO_DIR <- "~/path/to/scMultiPreDICT"   # e.g., "~/projects/scMultiPreDICT"
+
 # Base output directory - all outputs will be organized under this
 BASE_OUTPUT_DIR <- "~/Trial/data/processed/"
 
@@ -161,12 +172,19 @@ HVG_GENE_FILE <- "data/target_genes/E7.5_rep2/target_genes_hvg_100.txt"
 RANDOM_GENE_FILE <- "data/target_genes/E7.5_rep2/target_genes_random_100.txt"
 
 # ---- OPTION 2: Auto-selection Parameters (for NEW datasets) ----
-N_HVG_GENES <- 100               # Number of HVGs to use as target genes
+N_HVG_GENES <- 100               # Number of HVGs to select as prediction targets
 N_RANDOM_TARGET_GENES <- 100     # Number of random non-HVG genes
 TARGET_MIN_DETECTION <- 5        # Min % of cells expressing the gene
 TARGET_MAX_DETECTION <- 95       # Max % of cells expressing the gene
 TARGET_MIN_MEAN_EXPR <- 0.1      # Min mean expression (log-normalized)
 SEED_TARGET_GENES <- 2025        # Random seed for target gene selection
+
+# HVG target gene selection — ATAC peak eligibility check (Step 02b)
+# NOTE: HVG_WINDOW_KB is intentionally smaller than GENE_WINDOW_KB (feature
+# extraction window). This is a quick eligibility check to confirm a gene has
+# nearby chromatin signal before committing it as a prediction target.
+HVG_WINDOW_KB           <- 25    # TSS window for ATAC peak check (kb)
+HVG_PEAK_QUANTILE_CUTOFF <- "q5" # ATAC peak variability cutoff for FindTopFeatures()
 
 # Path for auto-generated target gene list (created by Step 02b)
 TARGET_GENE_FILE <- file.path(OUTPUT_TARGET_GENES_DIR, 
@@ -236,7 +254,8 @@ CONDA_ENV_PYTHON <- "python_env" # Python environment
 
 # SLURM settings
 SLURM_PARTITION <- "compute"
-SLURM_LOG_DIR <- "~/logs"
+SLURM_LOG_DIR  <- "~/logs"        # where job logs (.log / .err) are written
+SLURM_JOBS_DIR <- "~/slurm_jobs"  # where generated .sbatch files are saved
 
 # ============================================================================
 # SECTION 13: RESULTS OUTPUT DIRECTORIES
@@ -495,7 +514,7 @@ generate_sbatch <- function(step_name, script_name, output_dir = ".",
     sprintf("conda activate %s", conda_env),
     ""
   )
-  
+
   # Environment info
   sbatch_lines <- c(sbatch_lines,
     "# Print environment info",
@@ -511,7 +530,7 @@ generate_sbatch <- function(step_name, script_name, output_dir = ".",
     "echo \"============================================\"",
     ""
   )
-  
+
   # Set R library paths if R script
   if (!is_python) {
     sbatch_lines <- c(sbatch_lines,
@@ -522,12 +541,25 @@ generate_sbatch <- function(step_name, script_name, output_dir = ".",
       ""
     )
   }
-  
-  # Run script
+
+  # Embed config path so the job is self-contained
+  config_for_job <- Sys.getenv("SCMULTIPREDICT_CONFIG", unset = "")
+  if (nchar(config_for_job) > 0) {
+    sbatch_lines <- c(sbatch_lines,
+      "# Configuration file (embedded at generation time)",
+      sprintf("export SCMULTIPREDICT_CONFIG=\"%s\"", normalizePath(config_for_job, mustWork = FALSE)),
+      ""
+    )
+  }
+
+  # Run script — use absolute path via REPO_DIR so the job works from any working directory
+  repo_dir <- normalizePath(path.expand(REPO_DIR), mustWork = FALSE)
   if (is_python) {
-    run_cmd <- sprintf("python %s %s", script_name, extra_args)
+    script_path <- file.path(repo_dir, "combined", "python", script_name)
+    run_cmd <- sprintf("python \"%s\" %s", script_path, extra_args)
   } else {
-    run_cmd <- sprintf("Rscript %s %s", script_name, extra_args)
+    script_path <- file.path(repo_dir, "combined", "R", script_name)
+    run_cmd <- sprintf("Rscript \"%s\" %s", script_path, extra_args)
   }
   
   sbatch_lines <- c(sbatch_lines,
@@ -553,9 +585,14 @@ generate_sbatch <- function(step_name, script_name, output_dir = ".",
 #' Generate all sbatch files for the pipeline
 #' @param output_dir Directory to save sbatch files
 #' @param gene_set Which gene set to use: "HVG" or "Random_genes"
-#' @param output_dir Directory to write sbatch files to
-generate_all_sbatch <- function(output_dir = ".") {
-  cat("\n=== Generating SLURM sbatch files ===\n\n")
+#' @param output_dir Directory to write sbatch files to (default: SLURM_JOBS_DIR from config)
+generate_all_sbatch <- function(output_dir = NULL) {
+  if (is.null(output_dir)) {
+    output_dir <- path.expand(SLURM_JOBS_DIR)
+  }
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  cat("\n=== Generating SLURM sbatch files ===\n")
+  cat("Output directory:", output_dir, "\n\n")
   
   # Step 01: QC and Preprocessing
   generate_sbatch("step_01", "01_quality_control.R", output_dir)
@@ -567,7 +604,7 @@ generate_all_sbatch <- function(output_dir = ".") {
   generate_sbatch("step_020", "02_data_splitting.R", output_dir)
   
   # Step 03b: Export Seurat to MuData (required for Python steps)
-  generate_sbatch("step_03b", "03b_export_seurat_to_mudata.R", output_dir)
+  generate_sbatch("step_03b", "03b_export_to_mudata.R", output_dir)
   
   # Step 025: Dimensionality Reduction with Autoencoders (Python - GPU)
   # Build arguments for the Python script
@@ -613,9 +650,52 @@ generate_all_sbatch <- function(output_dir = ".") {
 }
 
 # ============================================================================
+# PARAMETER-ENCODED OUTPUT PATHS
+# ============================================================================
+# All method-specific output directories are re-derived here using the actual
+# parameter values. This runs unconditionally — the folder names always reflect
+# exactly what was used, making every run self-documenting and preventing any
+# two runs with different parameters from writing to the same location.
+#
+# Resulting structure:
+#   metacells/{SAMPLE}/{METHOD}/k{K}/
+#   features_extracted/{SAMPLE}/{METHOD}/k{K}/w{W}kb_hvg{H}/
+#   models/.../{SAMPLE}/{METHOD}/k{K}/w{W}kb_hvg{H}/
+#
+# Steps 1-2 outputs (seurat_obj/, splits/) are NOT re-derived here — they are
+# always shared across runs of the same dataset regardless of parameters.
+# ============================================================================
+
+METACELL_PARAM_DIR <- paste0("k", K_NEIGHBORS)
+FEATURE_PARAM_DIR  <- paste0("w", GENE_WINDOW_KB, "kb_hvg", N_HVG_FEATURES)
+
+OUTPUT_METACELLS_DIR     <- file.path(BASE_OUTPUT_DIR,  "metacells",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR)
+
+OUTPUT_FEATURES_DIR      <- file.path(BASE_OUTPUT_DIR,  "features_extracted",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+OUTPUT_MODELS_NN_DIR     <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR, NN_ARCH_LABEL)
+
+OUTPUT_SHAP_DIR          <- file.path(BASE_RESULTS_DIR, "shap_analysis",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+OUTPUT_FIGURES_DIR       <- file.path(BASE_RESULTS_DIR, "figures",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+# ============================================================================
 # AUTO-LOAD MESSAGE
 # ============================================================================
 cat("\n[CONFIG] Loaded configuration for sample:", SAMPLE_NAME, "\n")
 cat("[CONFIG] Species:", SPECIES, "| Genome:", GENOME, "\n")
 cat("[CONFIG] Dimensionality Reduction:", DIM_REDUCTION_METHOD, "\n")
+cat("[CONFIG] k =", K_NEIGHBORS,
+    "| window =", GENE_WINDOW_KB, "kb",
+    "| HVG features =", N_HVG_FEATURES, "\n")
+cat("[CONFIG] Metacells :", OUTPUT_METACELLS_DIR, "\n")
+cat("[CONFIG] Features  :", OUTPUT_FEATURES_DIR, "\n")
 cat("[CONFIG] Use print_config() for full configuration\n\n")

@@ -14,8 +14,8 @@
 #   - Publication-ready diagnostic plots
 #
 # Usage:
-#   1. Edit config.R with your parameters
-#   2. Run: Rscript 04_feature_extraction.R
+#   export SCMULTIPREDICT_CONFIG=/path/to/your/config.R
+#   Rscript 04_feature_extraction.R
 # ============================================================================
 
 # Get the directory of this script to source config.R
@@ -30,13 +30,20 @@ get_script_dir <- function() {
 script_dir <- get_script_dir()
 
 # Source configuration file
-config_path <- file.path(script_dir, "config.R")
-if (!file.exists(config_path)) {
-  config_path <- "config.R"
+# Priority: 1) SCMULTIPREDICT_CONFIG env var  2) config_template.R next to this script
+env_config <- Sys.getenv("SCMULTIPREDICT_CONFIG", unset = "")
+if (nchar(env_config) > 0) {
+  config_path <- normalizePath(env_config, mustWork = FALSE)
+} else {
+  config_path <- file.path(script_dir, "config_template.R")
+  if (!file.exists(config_path)) {
+    config_path <- "config_template.R"
+  }
 }
 
 if (!file.exists(config_path)) {
-  stop("config.R not found! Please ensure config.R is in the same directory as this script.")
+  stop("Configuration file not found: ", config_path,
+       "\n  Tip: set SCMULTIPREDICT_CONFIG=/path/to/your/config.R")
 }
 
 cat("Loading configuration from:", config_path, "\n")

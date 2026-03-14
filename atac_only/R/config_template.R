@@ -2,9 +2,16 @@
 # ATAC-ONLY PIPELINE CONFIGURATION TEMPLATE
 # ============================================================================
 # This is a TEMPLATE file. To use:
-#   1. Copy this file to config.R:  cp config_template.R config.R
-#   2. Edit config.R with YOUR dataset-specific paths
-#   3. Run the pipeline: Rscript run_pipeline.R
+#   1. Copy this file to your dataset-specific config folder, e.g.:
+#        cp atac_only/R/config_template.R /path/to/configs/E7.5_rep1/atac_only_config.R
+#   2. Edit that copy with YOUR dataset-specific paths and parameters
+#   3. Point the pipeline to it via environment variable:
+#        export SCMULTIPREDICT_CONFIG=/path/to/configs/E7.5_rep1/atac_only_config.R
+#   4. Run steps directly:
+#        Rscript atac_only/R/03_metacell_creation.R
+#
+# One config per dataset. Change K_NEIGHBORS / GENE_WINDOW_KB in the same
+# config and re-run — the output folders rename themselves automatically.
 #
 # IMPORTANT: The ATAC-only pipeline requires outputs from the combined pipeline:
 #   - Seurat object with train/val/test splits
@@ -217,8 +224,45 @@ validate_config <- function() {
   cat("Configuration validated successfully!\n")
 }
 
+# ============================================================================
+# PARAMETER-ENCODED OUTPUT PATHS
+# ============================================================================
+# Output directories re-derived here from actual parameter values.
+# Changing K_NEIGHBORS or GENE_WINDOW_KB automatically produces different
+# folder names — no two runs with different parameters share output.
+#
+# Resulting structure:
+#   metacells/{SAMPLE}/{METHOD}/k{K}/
+#   features_extracted/{SAMPLE}/{METHOD}/k{K}/w{W}kb/
+#   models/.../{SAMPLE}/{METHOD}/k{K}/w{W}kb/
+# ============================================================================
+
+METACELL_PARAM_DIR <- paste0("k", K_NEIGHBORS)
+FEATURE_PARAM_DIR  <- paste0("w", GENE_WINDOW_KB, "kb")
+
+OUTPUT_METACELLS_DIR     <- file.path(BASE_OUTPUT_DIR,  "metacells",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR)
+
+OUTPUT_FEATURES_DIR      <- file.path(BASE_OUTPUT_DIR,  "features_extracted",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+OUTPUT_MODELS_NN_DIR     <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR, NN_ARCH_LABEL)
+
+OUTPUT_FIGURES_DIR       <- file.path(BASE_RESULTS_DIR, "figures",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+# ============================================================================
+# AUTO-LOAD MESSAGE
+# ============================================================================
 cat("\n[CONFIG] Loaded ATAC-only configuration for sample:", SAMPLE_NAME, "\n")
-cat("[CONFIG] Species:", SPECIES, "| Genome:", GENOME, "\n\n")
+cat("[CONFIG] Species:", SPECIES, "| Genome:", GENOME, "\n")
+cat("[CONFIG] k =", K_NEIGHBORS, "| window =", GENE_WINDOW_KB, "kb\n")
+cat("[CONFIG] Metacells :", OUTPUT_METACELLS_DIR, "\n")
+cat("[CONFIG] Features  :", OUTPUT_FEATURES_DIR, "\n\n")
 
 # ============================================================================
 # SBATCH GENERATION (RNA-config style)

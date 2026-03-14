@@ -8,6 +8,7 @@
 4. [Quick Start](#quick-start)
 5. [Repository Structure](#repository-structure)
 6. [High-Performance Computing (HPC) Usage](#high-performance-computing-hpc-usage)
+   - [Running Multiple Samples in Parallel](#running-multiple-samples-in-parallel)
 7. [Target Gene Configuration](#target-gene-configuration)
 8. [Reproducing Published Results](#reproducing-published-results)
 9. [Data Availability](#data-availability)
@@ -43,7 +44,7 @@ This pipeline takes paired scRNA-seq and scATAC-seq data (multiome) and trains m
   - **Combined**: ATAC peaks (±250kb from transcription start site) + highly variable gene (HVG) RNA expression features
 
 
-- **Dimensionality Reduction and Integrated Analysis Approaches form Metcall Construction**
+- **Dimensionality Reduction and Integrated Analysis Approaches for Metacell Construction**
   - **Combined pipeline**: PCA+LSI, Weighted Nearest Neighbor (WNN), scVI+PeakVI, MultiVI
   - **RNA-only pipeline**: PCA, scVI
   - **ATAC-only pipeline**: LSI, PeakVI
@@ -87,7 +88,7 @@ RNA-only and ATAC-only pipelines begin at Step 3, utilizing the QC-filtered Seur
 | `rna_only/` | `pca` | Principal Component Analysis |
 | `atac_only/` | `lsi` | Latent Semantic Indexing |
 
-Configure the method in your `config.R`:
+Configure the method in your `config.R` (see Quick Start for setup):
 
 ```r
 DIM_REDUCTION_METHOD <- "pca_lsi"  # Options: "pca_lsi", "wnn", "scvi_peakvi", "multivi"
@@ -171,22 +172,30 @@ You need the following files:
    - `fragments.tsv.gz` - Sorted and indexed
    - `fragments.tsv.gz.tbi` - Tabix index
 
-#### 2. Set Key Parameters in config.R
-- Copy and Edit Configuration
+#### 2. Set Up Your Dataset Config
+
 ```bash
-cd combined
-cp config.R config.R
-# Edit config.R with YOUR dataset-specific paths and parameters
-nano config.R
-# Key settings to modify:
-#   - SAMPLE_NAME: Your sample identifier
-#   - INPUT_MTX, INPUT_FEATURES, INPUT_BARCODES: Paths to your 10X files
-#   - INPUT_FRAGMENTS: Path to your ATAC fragments file
+SAMPLE_NAME="my_sample"           # replace with your dataset name
+CONFIGS_DIR="/path/to/configs"    # replace with where you want to store configs
+
+mkdir -p ${CONFIGS_DIR}/${SAMPLE_NAME}/
+cp combined/R/config_template.R ${CONFIGS_DIR}/${SAMPLE_NAME}/config.R
+# Edit the config — key settings to fill in:
+#   - REPO_DIR: path to this cloned repository (needed for SLURM job generation)
+#   - SAMPLE_NAME: your sample identifier
+#   - INPUT_MTX, INPUT_FEATURES, INPUT_BARCODES: paths to your 10X files
+#   - INPUT_FRAGMENTS: path to your ATAC fragments file
 #   - SPECIES: "mouse" or "human"
-#   - BASE_OUTPUT_DIR: Where to save outputs
+#   - BASE_OUTPUT_DIR, BASE_RESULTS_DIR: where to save outputs
+#   - SLURM_JOBS_DIR: where to save generated .sbatch files
+#   - SLURM_LOG_DIR: where SLURM logs will be written
+nano ${CONFIGS_DIR}/${SAMPLE_NAME}/config.R
 ```
 
 ```r
+# Repository location (for SLURM job generation)
+REPO_DIR <- "~/path/to/scMultiPreDICT"
+
 # Sample name
 SAMPLE_NAME <- "my_sample"
 
@@ -196,8 +205,13 @@ INPUT_FEATURES <- "/path/to/features.tsv.gz"
 INPUT_BARCODES <- "/path/to/barcodes.tsv.gz"
 INPUT_FRAGMENTS <- "/path/to/fragments.tsv.gz"
 
-# Output directory
-BASE_OUTPUT_DIR <- "/path/to/output"
+# Output directories
+BASE_OUTPUT_DIR  <- "/path/to/data/processed"
+BASE_RESULTS_DIR <- "/path/to/results"
+
+# SLURM directories
+SLURM_JOBS_DIR <- "/path/to/jobs"        # generated .sbatch files go here
+SLURM_LOG_DIR  <- "/path/to/jobs/logs"   # job logs go here
 
 # Species: "mouse" or "human"
 SPECIES <- "mouse"
@@ -205,32 +219,40 @@ SPECIES <- "mouse"
 
 #### 3. Generate SLURM Job Files
 
+This step reads your config and writes one `.sbatch` file per pipeline step. Each generated file is **self-contained** — it has your config path and resource settings baked in. Run this once per sample:
+
 ```bash
-# From the combined/R directory (or rna_only/R, atac_only/R)
-# In bash
-cd combined/R
-Rscript -e 'source("config.R"); generate_all_sbatch()'
+export SCMULTIPREDICT_CONFIG=${CONFIGS_DIR}/${SAMPLE_NAME}/config.R
+cd /path/to/scMultiPreDICT    # must run from repo root
+Rscript -e 'source(Sys.getenv("SCMULTIPREDICT_CONFIG")); generate_all_sbatch()'
 ```
 Or in an interactive R session:
 ```r
-# In R
-source("config.R")
+source(Sys.getenv("SCMULTIPREDICT_CONFIG"))
 generate_all_sbatch()
+```
+
+This creates files like `step_01_my_sample.sbatch`, `step_020_my_sample.sbatch`, etc. in your `SLURM_JOBS_DIR`. You can also pass a custom path:
+```bash
+Rscript -e 'source(Sys.getenv("SCMULTIPREDICT_CONFIG")); generate_all_sbatch("/custom/path/to/jobs")'
 ```
 
 #### 4. Run the Pipeline
 
 ```bash
-# Submit jobs in order # The my_sample will change based on your sample name. The information in each sbatch file will change based on cluster information provided in your edited config file.
-sbatch step_01_my_sample.sbatch      # QC and Preprocessing
-sbatch step_02b_my_sample.sbatch     # Select Target Genes
-sbatch step_020_my_sample.sbatch     # Data Splitting
-sbatch step_03b_my_sample.sbatch     # Export to MuData for Python
-sbatch step_025_my_sample.sbatch     # GPU autoencoder training for scVI, PeakVI and MultiVI
-sbatch step_030_my_sample.sbatch     # Metacell Creation
-sbatch step_040_my_sample.sbatch     # Feature Extraction
-sbatch step_050_my_sample.sbatch     # Linear/Tree Models
-sbatch step_060_my_sample.sbatch     # Neural Network
+# Submit jobs in order — files are in your SLURM_JOBS_DIR
+# The filenames include your sample name and change based on cluster info in your config.
+JOBS_DIR="/path/to/jobs"   # same as SLURM_JOBS_DIR in your config
+
+sbatch ${JOBS_DIR}/step_01_my_sample.sbatch      # QC and Preprocessing
+sbatch ${JOBS_DIR}/step_020_my_sample.sbatch     # Data Splitting
+sbatch ${JOBS_DIR}/step_02b_my_sample.sbatch     # Select Target Genes (requires step_020)
+sbatch ${JOBS_DIR}/step_03b_my_sample.sbatch     # Export to MuData for Python (scVI/MultiVI only)
+sbatch ${JOBS_DIR}/step_025_my_sample.sbatch     # GPU autoencoder training (scVI/MultiVI only)
+sbatch ${JOBS_DIR}/step_030_my_sample.sbatch     # Metacell Creation
+sbatch ${JOBS_DIR}/step_040_my_sample.sbatch     # Feature Extraction
+sbatch ${JOBS_DIR}/step_050_my_sample.sbatch     # Linear/Tree Models
+sbatch ${JOBS_DIR}/step_060_my_sample.sbatch     # Neural Network
 ```
 
 ### Running Single-Modality Pipelines
@@ -239,27 +261,32 @@ Single-modality pipelines (RNA-only, ATAC-only) require preprocessing outputs fr
 
 ```bash
 # Step 1: Run quality control and data splitting from combined pipeline
-cd combined
-Rscript R/01_quality_control.R
-Rscript R/02_data_splitting.R
+export SCMULTIPREDICT_CONFIG=${CONFIGS_DIR}/${SAMPLE_NAME}/config.R
+Rscript combined/R/01_quality_control.R
+Rscript combined/R/02_data_splitting.R
 
-# Step 2: Run the single-modality pipeline
-cd ../rna_only
-cp config_template.R config.R
-# Edit config.R to point to combined pipeline outputs
-Rscript run_pipeline.R
+# Step 2: Set up and run the RNA-only pipeline
+cp rna_only/R/config_template.R ${CONFIGS_DIR}/${SAMPLE_NAME}/config.R
+# Edit config.R — set INPUT_SEURAT_SPLITS, BASE_OUTPUT_DIR, SPECIES, etc.
+export SCMULTIPREDICT_CONFIG=${CONFIGS_DIR}/${SAMPLE_NAME}/config.R
+cd rna_only/ && Rscript run_pipeline.R --config "$SCMULTIPREDICT_CONFIG"
 ```
 
 ## Repository Structure
 
 ```
-scMultiPreDICT/ 
+scMultiPreDICT/
 ├── combined/                      # Full RNA+ATAC pipeline (Steps 1-6)
-│   ├── config_template.R         # Configuration template (copy to config.R)
-│   ├── config.R                  # Your dataset configuration (git-ignored)
 │   ├── run_pipeline.R             # Pipeline orchestration script
 │   ├── install_packages.R         # R dependency installer
+│   ├── submit_datasets.sh         # Multi-dataset SLURM submission script
+│   ├── submit_settings.template.sh# Cluster settings template (copy → submit_settings.sh)
+│   ├── slurm/
+│   │   ├── run_step.sbatch        # Generic parameterized SLURM step runner
+│   │   └── run_step_python.sbatch # Python autoencoder step runner
+│   ├── datasets/                  # Intentionally empty — configs live outside repo
 │   ├── R/
+│   │   ├── config_template.R      # Configuration template (copy to your configs dir)
 │   │   ├── 01_quality_control.R
 │   │   ├── 02_data_splitting.R
 │   │   ├── 02b_select_target_genes.R
@@ -271,19 +298,33 @@ scMultiPreDICT/
 │   │   ├── 04_feature_extraction.R
 │   │   ├── 05_linear_tree_models.R
 │   │   ├── 06_neural_network.R
-│   │   
+│   │
 │   └── python/
 │       └── train_autoencoders.py
 │
-├── rna_only/                      # RNA-only pipeline (Steps 3-8)
-│   ├── config.R
+├── rna_only/                      # RNA-only pipeline (Steps 1-4)
 │   ├── run_pipeline.R
+│   ├── submit_datasets.sh
+│   ├── submit_settings.template.sh
+│   ├── slurm/run_step.sbatch
+│   ├── datasets/                  # Intentionally empty
 │   └── R/
+│       ├── config_template.R      # Template for RNA-only config
+│       ├── 03_metacell_creation.R
+│       ├── 04_feature_extraction.R
+│       ├── 05_linear_tree_models.R
+│       └── 06_neural_network.R
 │
-├── atac_only/                     # ATAC-only pipeline (Steps 3-8)
-│   ├── config.R
+├── atac_only/                     # ATAC-only pipeline (Steps 1-4)
 │   ├── run_pipeline.R
+│   ├── submit_datasets.sh
+│   ├── submit_settings.template.sh
+│   ├── slurm/run_step.sbatch
+│   ├── datasets/                  # Intentionally empty
 │   └── R/
+│       └── config_template.R      # Template for ATAC-only config
+│
+├── submit_all.sh                  # Cross-pipeline orchestration (combined → rna + atac)
 │
 ├── data/target_genes/             # Pre-computed target gene lists
 │   ├── E7.5_rep1/
@@ -298,9 +339,10 @@ scMultiPreDICT/
 │
 ├── docs/                          # Additional documentation
 │   ├── DIRECTORY_STRUCTURE.md
-│   
+│   ├── MULTI_DATASET_GUIDE.md
+│   └── SLURM_SERIAL_PARALLEL_EXPLAINED.md
+│
 ├── requirements.txt               # Python dependencies
-|
 ├── CITATION.cff                   # Citation metadata
 ├── LICENSE                        # MIT License
 └── README.md
@@ -310,15 +352,62 @@ scMultiPreDICT/
 
 ## High-Performance Computing (HPC) Usage
 
-For datasets with large numbers of target genes, SLURM job submission is recommended:
+For HPC clusters with SLURM, use the built-in submission scripts. Each pipeline (`combined/`, `rna_only/`, `atac_only/`) has its own `submit_datasets.sh` that handles all datasets automatically — steps run serially within each dataset, and all datasets run in parallel.
+
+### Running Multiple Datasets in Parallel
+
+**Step 1 — Configure cluster settings (once per pipeline)**
 
 ```bash
-cd combined/slurm/templates
-
-# Edit templates with appropriate resource allocations
-sbatch train_models.sbatch      # Linear and tree-based models
-sbatch train_nn.sbatch          # Neural network models
+cp combined/submit_settings.template.sh combined/submit_settings.sh
+# Repeat for rna_only/ and atac_only/ if needed
 ```
+
+Edit `submit_settings.sh` — key fields:
+```bash
+CONFIGS_DIR="/path/to/your/configs/combined"  # external configs dir (outside repo)
+PARTITION="compute"                            # your SLURM partition
+CONDA_ENV_R="r-bioc-43"                        # your R conda environment
+LOG_BASE_DIR="/path/to/logs/combined"
+```
+
+**Step 2 — Create one config per dataset (outside the repo)**
+
+```bash
+mkdir -p /path/to/your/configs/combined/E7.5_rep1
+cp combined/R/config_template.R /path/to/your/configs/combined/E7.5_rep1/config.R
+# Edit config.R with dataset-specific paths, then repeat for each dataset
+```
+
+**Step 3 — Preview and submit**
+
+```bash
+cd combined/
+./submit_datasets.sh --dry-run   # preview jobs without submitting
+./submit_datasets.sh             # submit all datasets
+```
+
+Useful options:
+```bash
+./submit_datasets.sh --datasets E7.5_rep1,T_Cells   # specific datasets only
+./submit_datasets.sh --start-step 3                  # re-run from metacell onwards
+./submit_datasets.sh --stop-step 2                   # QC + splitting only
+```
+
+**To run all three pipelines (combined → RNA + ATAC) together:**
+
+```bash
+./submit_all.sh --dry-run
+./submit_all.sh
+```
+
+This submits combined steps 1–6, then automatically chains RNA-only and ATAC-only steps to start after combined step 2 completes.
+
+> **Note on steps 2b and 3b:** `submit_datasets.sh` covers the main pipeline steps (1–6). Steps 2b (target gene selection) and 3b (export to MuData for Python autoencoder training) are run separately:
+> - **Step 2b** — run after step 2: `Rscript combined/R/02b_select_target_genes.R` (or supply pre-computed gene lists via `HVG_GENE_FILE` in your config)
+> - **Step 3b** — only needed for `multivi` or `scvi_peakvi` methods: `Rscript combined/R/03b_export_to_mudata.R` then `python combined/python/train_autoencoders.py`, then resume from `--start-step 3`
+
+> **Note**: Each dataset writes outputs under its own `SAMPLE_NAME/` subdirectory, so parallel runs never overwrite each other. See `docs/MULTI_DATASET_GUIDE.md` for full details.
 
 ## Target Gene Configuration
 
@@ -335,7 +424,7 @@ Target genes define **which genes'expression levels to predict** (the response v
 
 
 ```r
-# In config.R - use pre-computed files (DEFAULT)
+# In your dataset config — use pre-computed files (DEFAULT)
 HVG_GENE_FILE <- "data/target_genes/E7.5_rep2/target_genes_hvg_100.txt"
 RANDOM_GENE_FILE <- "data/target_genes/E7.5_rep2/target_genes_random_100.txt"
 ```
@@ -352,7 +441,7 @@ Available pre-computed files:
 For analyzing **new datasets not included in the publication**, run Step 2b:
 
 ```r
-# In config.R - for NEW datasets only
+# In your dataset config — for NEW datasets only
 HVG_GENE_FILE <- ""
 RANDOM_GENE_FILE <- ""
 
@@ -369,10 +458,6 @@ N_RANDOM_TARGET_GENES <- 100
 
 After completing analysis on all datasets and models:
 
-```bash
-cd paper_figures
-Rscript Multi_Dataset_Combined_Performance_Plots_HVG_SET.R
-```
 ```bash
 cd paper_figures
 Rscript Multi_Dataset_Combined_Performance_Plots_HVG_SET.R
@@ -404,11 +489,13 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 
 ### Common Issues
 
-#### 1. "config.R not found"
+#### 1. "Configuration file not found"
 
 ```bash
-# Ensure you're in the correct directory
-# Or specify the full path in script
+# Ensure SCMULTIPREDICT_CONFIG is set and points to a valid file
+export SCMULTIPREDICT_CONFIG=/path/to/configs/${SAMPLE_NAME}/config.R
+echo $SCMULTIPREDICT_CONFIG   # verify it's set
+ls $SCMULTIPREDICT_CONFIG     # verify the file exists
 ```
 
 #### 2. Out of Memory

@@ -13,9 +13,34 @@ suppressPackageStartupMessages({
 })
 
 # ---------------- Load Config ----------------
-config_file <- "config.R"
-if (!file.exists(config_file)) stop("ERROR: config.R not found in working directory.")
-source(config_file)
+get_script_dir <- function() {
+  args <- commandArgs(trailingOnly = FALSE)
+  file_arg <- grep("^--file=", args, value = TRUE)
+  if (length(file_arg) > 0) {
+    return(dirname(normalizePath(sub("^--file=", "", file_arg))))
+  }
+  return(".")
+}
+script_dir <- get_script_dir()
+
+# Priority: 1) SCMULTIPREDICT_CONFIG env var  2) config_template.R next to this script
+env_config <- Sys.getenv("SCMULTIPREDICT_CONFIG", unset = "")
+if (nchar(env_config) > 0) {
+  config_path <- normalizePath(env_config, mustWork = FALSE)
+} else {
+  config_path <- file.path(script_dir, "config_template.R")
+  if (!file.exists(config_path)) {
+    config_path <- "config_template.R"
+  }
+}
+
+if (!file.exists(config_path)) {
+  stop("Configuration file not found: ", config_path,
+       "\n  Tip: set SCMULTIPREDICT_CONFIG=/path/to/your/config.R")
+}
+
+cat("Loading configuration from:", config_path, "\n")
+source(config_path)
 
 # ----------------- Fallbacks / normalize config names -----------------
 # Allow this automated script to run using the central `config.R` variables

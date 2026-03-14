@@ -79,6 +79,11 @@ data/*
 # User-specific config (template should be committed, actual config should not)
 config.R
 
+# Per-dataset pipeline configs contain user-specific paths — not tracked
+# Exception: sensitivity analysis configs ARE tracked (document parameter choices)
+**/datasets/*.config.R
+!**/datasets/sensitivity_*.config.R
+
 # ============================================================================
 # SLURM job files
 # ============================================================================
