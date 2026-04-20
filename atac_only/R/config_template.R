@@ -39,6 +39,10 @@ INPUT_SEURAT_SPLITS <- file.path(COMBINED_PIPELINE_DIR, "splits", SAMPLE_NAME,
 # Target gene directory (from combined pipeline)
 INPUT_TARGET_GENES_DIR <- file.path(COMBINED_PIPELINE_DIR, "target_genes", SAMPLE_NAME)
 
+# Raw ATAC fragments file for bin-based workflows.
+# Leave blank to reuse fragment objects already attached to INPUT_SEURAT_SPLITS.
+INPUT_FRAGMENTS <- ""
+
 # ============================================================================
 # SECTION 3: OUTPUT DIRECTORIES
 # ============================================================================
@@ -89,17 +93,76 @@ SEED_METACELL <- 2025
 # ============================================================================
 # SECTION 7: TARGET GENE CONFIGURATION
 # ============================================================================
-# Use the same target genes as the combined pipeline for fair comparison
-HVG_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, "target_genes_hvg_100.txt")
-RANDOM_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, "target_genes_random_100.txt")
+# Use the same target genes as the combined pipeline for fair comparison.
+# Leave these blank to automatically consume the combined pipeline outputs.
+HVG_GENE_FILE <- ""
+RANDOM_GENE_FILE <- ""
+
+N_HVG_GENES <- 100
+N_RANDOM_TARGET_GENES <- 100
+
+AUTO_HVG_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, sprintf("target_genes_hvg_%d.txt", N_HVG_GENES))
+AUTO_RANDOM_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, sprintf("target_genes_random_%d.txt", N_RANDOM_TARGET_GENES))
 
 # Which gene sets to analyze
 MODEL_GENE_SET <- "both"  # Options: "HVG", "Random_genes", "both"
+
+normalize_optional_path <- function(path_value) {
+  if (is.null(path_value) || length(path_value) == 0) {
+    return("")
+  }
+
+  path_value <- trimws(as.character(path_value[[1]]))
+  if (!nzchar(path_value)) {
+    return("")
+  }
+
+  path.expand(path_value)
+}
+
+target_gene_set_requested <- function(set_name, model_gene_set = MODEL_GENE_SET) {
+  model_gene_set %in% c("both", set_name)
+}
+
+resolve_target_gene_file <- function(user_path, auto_path, use_gene_set = TRUE) {
+  user_path <- normalize_optional_path(user_path)
+  auto_path <- normalize_optional_path(auto_path)
+
+  if (nzchar(user_path)) {
+    return(user_path)
+  }
+
+  if (use_gene_set || (nzchar(auto_path) && file.exists(auto_path))) {
+    return(auto_path)
+  }
+
+  ""
+}
+
+USE_HVG_TARGETS <- target_gene_set_requested("HVG")
+USE_RANDOM_TARGETS <- target_gene_set_requested("Random_genes")
+
+HVG_GENE_FILE_USER <- normalize_optional_path(HVG_GENE_FILE)
+RANDOM_GENE_FILE_USER <- normalize_optional_path(RANDOM_GENE_FILE)
+AUTO_HVG_GENE_FILE <- normalize_optional_path(AUTO_HVG_GENE_FILE)
+AUTO_RANDOM_GENE_FILE <- normalize_optional_path(AUTO_RANDOM_GENE_FILE)
+
+RESOLVED_HVG_GENE_FILE <- resolve_target_gene_file(
+  HVG_GENE_FILE_USER,
+  AUTO_HVG_GENE_FILE,
+  use_gene_set = USE_HVG_TARGETS
+)
+RESOLVED_RANDOM_GENE_FILE <- resolve_target_gene_file(
+  RANDOM_GENE_FILE_USER,
+  AUTO_RANDOM_GENE_FILE,
+  use_gene_set = USE_RANDOM_TARGETS
+)
 
 # ============================================================================
 # SECTION 8: FEATURE EXTRACTION PARAMETERS
 # ============================================================================
 # For ATAC-only, features are peaks within a genomic window of the target gene
+SEED_FEATURES <- 123
 GENE_WINDOW_KB <- 250  # ±250kb window from TSS
 MIN_PEAKS_PER_GENE <- 1
 
@@ -108,6 +171,9 @@ MIN_PEAKS_PER_GENE <- 1
 # ============================================================================
 SEED_MODEL <- 123
 RF_N_TREES <- 500
+LINEAR_MODEL_PARAM_DIR <- paste0("rf", RF_N_TREES, "_seed", SEED_MODEL)
+ATAC_FEATURE_APPROACH_LABEL <- "peak_approach"
+SAVE_TRAINED_MODELS <- TRUE  # Set FALSE to skip saving the validation-best fitted model object
 
 # Neural network settings
 NN_HIDDEN_UNITS <- 256
@@ -133,6 +199,10 @@ CONDA_ENV_NAME <- "your_conda_env"
 # ============================================================================
 N_CORES <- 4
 MAX_CORES_TRAINING <- 32
+
+# Batch processing for gene-level parallelization (Step 05)
+GENES_PER_BATCH <- 20            # Number of genes to process per batch (prevents resource overload)
+RF_NUM_THREADS <- 1              # Threads per Random Forest model (1 = single-threaded, safer for gene-level parallelism)
 
 CONDA_ENV_R <- "r-bioc-43"
 CONDA_ENV_PYTHON <- "python_env"
@@ -161,8 +231,8 @@ NN_ARCH_LABEL <- switch(
   paste0(NN_N_HIDDEN_LAYERS, "_hidden_layer")
 )
 
-OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
-OUTPUT_MODELS_NN_DIR <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS", SAMPLE_NAME, DIMRED_METHOD_SUFFIX, NN_ARCH_LABEL)
+OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED", SAMPLE_NAME, DIMRED_METHOD_SUFFIX, LINEAR_MODEL_PARAM_DIR, ATAC_FEATURE_APPROACH_LABEL)
+OUTPUT_MODELS_NN_DIR <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS", SAMPLE_NAME, DIMRED_METHOD_SUFFIX, NN_ARCH_LABEL, ATAC_FEATURE_APPROACH_LABEL)
 OUTPUT_FIGURES_DIR <- file.path(BASE_RESULTS_DIR, "figures", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
 
 # ============================================================================
@@ -186,6 +256,31 @@ create_output_directories <- function() {
   }
 }
 
+#' Print configured output directories for quick sanity checks
+print_output_directories <- function() {
+  cat("\n")
+  cat("=", rep("=", 70), "\n", sep = "")
+  cat("OUTPUT DIRECTORY CONFIGURATION\n")
+  cat("=", rep("=", 70), "\n\n", sep = "")
+
+  cat(sprintf("Sample: %s\n", SAMPLE_NAME))
+  cat(sprintf("Dimensionality Reduction Method: %s (%s)\n\n",
+              DIM_REDUCTION_METHOD, DIMRED_METHOD_SUFFIX))
+
+  cat("INPUTS:\n")
+  cat(sprintf("  Combined splits:    %s\n", path.expand(INPUT_SEURAT_SPLITS)))
+  cat(sprintf("  Target gene dir:    %s\n\n", path.expand(INPUT_TARGET_GENES_DIR)))
+
+  cat("OUTPUTS:\n")
+  cat(sprintf("  Metacells:          %s\n", path.expand(OUTPUT_METACELLS_DIR)))
+  cat(sprintf("  Features:           %s\n", path.expand(OUTPUT_FEATURES_DIR)))
+  cat(sprintf("  Linear Models:      %s\n", path.expand(OUTPUT_MODELS_LINEAR_DIR)))
+  cat(sprintf("  Neural Networks:    %s\n", path.expand(OUTPUT_MODELS_NN_DIR)))
+  cat(sprintf("  Figures:            %s\n\n", path.expand(OUTPUT_FIGURES_DIR)))
+
+  cat("=", rep("=", 70), "\n\n", sep = "")
+}
+
 load_annotation_packages <- function() {
   if (SPECIES == "mouse") {
     suppressPackageStartupMessages({
@@ -207,6 +302,7 @@ print_config <- function() {
   cat("Sample:", SAMPLE_NAME, "\n")
   cat("Species:", SPECIES, "(", GENOME, ")\n")
   cat("Dimensionality Reduction:", DIM_REDUCTION_METHOD, "\n")
+  cat("Model gene set:", MODEL_GENE_SET, "\n")
   cat("Gene window: ±", GENE_WINDOW_KB, "kb\n")
   cat("Input Seurat:", INPUT_SEURAT_SPLITS, "\n\n")
 }
@@ -215,6 +311,12 @@ validate_config <- function() {
   errors <- c()
   if (!file.exists(path.expand(INPUT_SEURAT_SPLITS))) {
     errors <- c(errors, paste("INPUT_SEURAT_SPLITS not found:", INPUT_SEURAT_SPLITS))
+  }
+  if (nzchar(HVG_GENE_FILE_USER) && !file.exists(HVG_GENE_FILE_USER)) {
+    errors <- c(errors, paste("HVG_GENE_FILE not found:", HVG_GENE_FILE_USER))
+  }
+  if (nzchar(RANDOM_GENE_FILE_USER) && !file.exists(RANDOM_GENE_FILE_USER)) {
+    errors <- c(errors, paste("RANDOM_GENE_FILE not found:", RANDOM_GENE_FILE_USER))
   }
   if (length(errors) > 0) {
     cat("Configuration errors:\n")
@@ -234,7 +336,7 @@ validate_config <- function() {
 # Resulting structure:
 #   metacells/{SAMPLE}/{METHOD}/k{K}/
 #   features_extracted/{SAMPLE}/{METHOD}/k{K}/w{W}kb/
-#   models/.../{SAMPLE}/{METHOD}/k{K}/w{W}kb/
+#   models/.../{SAMPLE}/{METHOD}/k{K}/w{W}kb/rf{TREES}_seed{SEED}/{ATAC_FEATURE_APPROACH}/
 # ============================================================================
 
 METACELL_PARAM_DIR <- paste0("k", K_NEIGHBORS)
@@ -247,10 +349,12 @@ OUTPUT_FEATURES_DIR      <- file.path(BASE_OUTPUT_DIR,  "features_extracted",
                               SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
 
 OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED",
-                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR,
+                              FEATURE_PARAM_DIR, LINEAR_MODEL_PARAM_DIR, ATAC_FEATURE_APPROACH_LABEL)
 
 OUTPUT_MODELS_NN_DIR     <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS",
-                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR, NN_ARCH_LABEL)
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR,
+                              FEATURE_PARAM_DIR, NN_ARCH_LABEL, ATAC_FEATURE_APPROACH_LABEL)
 
 OUTPUT_FIGURES_DIR       <- file.path(BASE_RESULTS_DIR, "figures",
                               SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)

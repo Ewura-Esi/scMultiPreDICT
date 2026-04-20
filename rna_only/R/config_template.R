@@ -86,24 +86,84 @@ SEED_METACELL <- 2025
 # ============================================================================
 # SECTION 7: TARGET GENE CONFIGURATION
 # ============================================================================
-# Use the same target genes as the combined pipeline for fair comparison
-HVG_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, "target_genes_hvg_100.txt")
-RANDOM_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, "target_genes_random_100.txt")
+# Use the same target genes as the combined pipeline for fair comparison.
+# Leave these blank to automatically consume the combined pipeline outputs.
+HVG_GENE_FILE <- ""
+RANDOM_GENE_FILE <- ""
+
+N_HVG_GENES <- 100
+N_RANDOM_TARGET_GENES <- 100
+
+AUTO_HVG_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, sprintf("target_genes_hvg_%d.txt", N_HVG_GENES))
+AUTO_RANDOM_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, sprintf("target_genes_random_%d.txt", N_RANDOM_TARGET_GENES))
 
 # Which gene sets to analyze
 MODEL_GENE_SET <- "both"  # Options: "HVG", "Random_genes", "both"
+
+normalize_optional_path <- function(path_value) {
+  if (is.null(path_value) || length(path_value) == 0) {
+    return("")
+  }
+
+  path_value <- trimws(as.character(path_value[[1]]))
+  if (!nzchar(path_value)) {
+    return("")
+  }
+
+  path.expand(path_value)
+}
+
+target_gene_set_requested <- function(set_name, model_gene_set = MODEL_GENE_SET) {
+  model_gene_set %in% c("both", set_name)
+}
+
+resolve_target_gene_file <- function(user_path, auto_path, use_gene_set = TRUE) {
+  user_path <- normalize_optional_path(user_path)
+  auto_path <- normalize_optional_path(auto_path)
+
+  if (nzchar(user_path)) {
+    return(user_path)
+  }
+
+  if (use_gene_set || (nzchar(auto_path) && file.exists(auto_path))) {
+    return(auto_path)
+  }
+
+  ""
+}
+
+USE_HVG_TARGETS <- target_gene_set_requested("HVG")
+USE_RANDOM_TARGETS <- target_gene_set_requested("Random_genes")
+
+HVG_GENE_FILE_USER <- normalize_optional_path(HVG_GENE_FILE)
+RANDOM_GENE_FILE_USER <- normalize_optional_path(RANDOM_GENE_FILE)
+AUTO_HVG_GENE_FILE <- normalize_optional_path(AUTO_HVG_GENE_FILE)
+AUTO_RANDOM_GENE_FILE <- normalize_optional_path(AUTO_RANDOM_GENE_FILE)
+
+RESOLVED_HVG_GENE_FILE <- resolve_target_gene_file(
+  HVG_GENE_FILE_USER,
+  AUTO_HVG_GENE_FILE,
+  use_gene_set = USE_HVG_TARGETS
+)
+RESOLVED_RANDOM_GENE_FILE <- resolve_target_gene_file(
+  RANDOM_GENE_FILE_USER,
+  AUTO_RANDOM_GENE_FILE,
+  use_gene_set = USE_RANDOM_TARGETS
+)
 
 # ============================================================================
 # SECTION 8: FEATURE EXTRACTION PARAMETERS
 # ============================================================================
 # For RNA-only, features are top HVG expression values
-N_HVG_FEATURES <- 50  # Number of HVG features per target gene
+SEED_FEATURES <- 123
+N_HVG_FEATURES <- 1000  # Number of HVG features per target gene
 
 # ============================================================================
 # SECTION 9: MODEL TRAINING PARAMETERS
 # ============================================================================
 SEED_MODEL <- 123
 RF_N_TREES <- 500
+SAVE_TRAINED_MODELS <- TRUE  # Set FALSE to skip saving the validation-best fitted model object
 
 # Neural network settings
 NN_HIDDEN_UNITS <- 256
@@ -127,6 +187,11 @@ CONDA_ENV_NAME <- "your_conda_env"
 # ============================================================================
 N_CORES <- 4
 MAX_CORES_TRAINING <- 32
+
+# Batch processing for gene-level parallelization (Step 05)
+GENES_PER_BATCH <- 20            # Number of genes to process per batch (prevents resource overload)
+RF_NUM_THREADS <- 1              # Threads per Random Forest model (1 = single-threaded, safer for gene-level parallelism)
+
 USE_DISK_BACKED <- FALSE
 
 CONDA_ENV_R <- "r-bioc-43"
@@ -181,6 +246,31 @@ create_output_directories <- function() {
   }
 }
 
+#' Print configured output directories for quick sanity checks
+print_output_directories <- function() {
+  cat("\n")
+  cat("=", rep("=", 70), "\n", sep = "")
+  cat("OUTPUT DIRECTORY CONFIGURATION\n")
+  cat("=", rep("=", 70), "\n\n", sep = "")
+
+  cat(sprintf("Sample: %s\n", SAMPLE_NAME))
+  cat(sprintf("Dimensionality Reduction Method: %s (%s)\n\n",
+              DIM_REDUCTION_METHOD, DIMRED_METHOD_SUFFIX))
+
+  cat("INPUTS:\n")
+  cat(sprintf("  Combined splits:    %s\n", path.expand(INPUT_SEURAT_SPLITS)))
+  cat(sprintf("  Target gene dir:    %s\n\n", path.expand(INPUT_TARGET_GENES_DIR)))
+
+  cat("OUTPUTS:\n")
+  cat(sprintf("  Metacells:          %s\n", path.expand(OUTPUT_METACELLS_DIR)))
+  cat(sprintf("  Features:           %s\n", path.expand(OUTPUT_FEATURES_DIR)))
+  cat(sprintf("  Linear Models:      %s\n", path.expand(OUTPUT_MODELS_LINEAR_DIR)))
+  cat(sprintf("  Neural Networks:    %s\n", path.expand(OUTPUT_MODELS_NN_DIR)))
+  cat(sprintf("  Figures:            %s\n\n", path.expand(OUTPUT_FIGURES_DIR)))
+
+  cat("=", rep("=", 70), "\n\n", sep = "")
+}
+
 load_annotation_packages <- function() {
   if (SPECIES == "mouse") {
     suppressPackageStartupMessages(library(EnsDb.Mmusculus.v79))
@@ -196,6 +286,7 @@ print_config <- function() {
   cat("Sample:", SAMPLE_NAME, "\n")
   cat("Species:", SPECIES, "(", GENOME, ")\n")
   cat("Dimensionality Reduction:", DIM_REDUCTION_METHOD, "\n")
+  cat("Model gene set:", MODEL_GENE_SET, "\n")
   cat("Input Seurat:", INPUT_SEURAT_SPLITS, "\n\n")
 }
 
@@ -203,6 +294,12 @@ validate_config <- function() {
   errors <- c()
   if (!file.exists(path.expand(INPUT_SEURAT_SPLITS))) {
     errors <- c(errors, paste("INPUT_SEURAT_SPLITS not found:", INPUT_SEURAT_SPLITS))
+  }
+  if (nzchar(HVG_GENE_FILE_USER) && !file.exists(HVG_GENE_FILE_USER)) {
+    errors <- c(errors, paste("HVG_GENE_FILE not found:", HVG_GENE_FILE_USER))
+  }
+  if (nzchar(RANDOM_GENE_FILE_USER) && !file.exists(RANDOM_GENE_FILE_USER)) {
+    errors <- c(errors, paste("RANDOM_GENE_FILE not found:", RANDOM_GENE_FILE_USER))
   }
   if (length(errors) > 0) {
     cat("Configuration errors:\n")

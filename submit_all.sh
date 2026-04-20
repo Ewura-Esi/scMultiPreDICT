@@ -10,7 +10,7 @@
 #                         ↓ (after step 2 completes)
 #   RNA_ONLY:           rna1 → rna2 → rna3 → rna4
 #                         ↓ (after step 2 completes)
-#   ATAC_ONLY:         atac1 → atac2 → atac3 → atac4
+#   ATAC_ONLY:         atac1 → atac2 → atac3 → atac4  (atac2 also waits for rna1)
 #
 # Combined step 2 produces the Seurat splits that
 # RNA-only and ATAC-only pipelines consume. After step 2 finishes,
@@ -25,6 +25,10 @@
 #        cp rna_only/submit_settings.template.sh  rna_only/submit_settings.sh
 #        cp atac_only/submit_settings.template.sh atac_only/submit_settings.sh
 #      In each submit_settings.sh, set CONFIGS_DIR to your external config folder
+#      OR keep the settings files elsewhere and pass them with:
+#        --combined-settings /path/to/file.sh
+#        --rna-settings /path/to/file.sh
+#        --atac-settings /path/to/file.sh
 #   2. Create per-dataset configs OUTSIDE the repo:
 #        mkdir -p /path/to/configs/combined/MY_DATASET
 #        cp combined/R/config_template.R /path/to/configs/combined/MY_DATASET/config.R
@@ -37,6 +41,7 @@
 #   ./submit_all.sh --dry-run                 # Preview without submitting
 #   ./submit_all.sh --datasets d1,d2          # Specific datasets only
 #   ./submit_all.sh --pipelines combined,rna  # Skip ATAC pipeline
+#   ./submit_all.sh --combined-settings /path/to/combined_submit_settings.sh
 #   ./submit_all.sh --help                    # Full usage
 #
 # ============================================================================
@@ -49,6 +54,12 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRY_RUN=false
 SPECIFIC_DATASETS=""
 REQUESTED_PIPELINES="combined,rna,atac"  # all by default
+DEFAULT_COMBINED_SETTINGS="${REPO_DIR}/combined/submit_settings.sh"
+DEFAULT_RNA_SETTINGS="${REPO_DIR}/rna_only/submit_settings.sh"
+DEFAULT_ATAC_SETTINGS="${REPO_DIR}/atac_only/submit_settings.sh"
+COMBINED_SETTINGS_FILE="${SCMULTIPREDICT_COMBINED_SETTINGS:-$DEFAULT_COMBINED_SETTINGS}"
+RNA_SETTINGS_FILE="${SCMULTIPREDICT_RNA_SETTINGS:-$DEFAULT_RNA_SETTINGS}"
+ATAC_SETTINGS_FILE="${SCMULTIPREDICT_ATAC_SETTINGS:-$DEFAULT_ATAC_SETTINGS}"
 DRY_COUNTER_FILE=$(mktemp)
 echo "0" > "$DRY_COUNTER_FILE"
 trap "rm -f '$DRY_COUNTER_FILE'" EXIT
@@ -62,6 +73,12 @@ while [[ $# -gt 0 ]]; do
             SPECIFIC_DATASETS="$2"; shift 2 ;;
         --pipelines)
             REQUESTED_PIPELINES="$2"; shift 2 ;;
+        --combined-settings)
+            COMBINED_SETTINGS_FILE="$2"; shift 2 ;;
+        --rna-settings)
+            RNA_SETTINGS_FILE="$2"; shift 2 ;;
+        --atac-settings)
+            ATAC_SETTINGS_FILE="$2"; shift 2 ;;
         --help|-h)
             cat << 'EOF'
 Master Orchestration - scMultiPreDICT All Pipelines
@@ -72,22 +89,25 @@ Options:
   --dry-run              Preview jobs without submitting to SLURM
   --datasets d1,d2       Submit only named datasets (comma-separated)
   --pipelines p1,p2      Which pipelines to run (default: combined,rna,atac)
+  --combined-settings P  Use an external settings file for combined/
+  --rna-settings P       Use an external settings file for rna_only/
+  --atac-settings P      Use an external settings file for atac_only/
   --help, -h             Show this help message
 
 Pipelines (use short names with --pipelines):
   combined   Combined RNA+ATAC pipeline (6 steps) — always runs first
   rna        RNA-only pipeline (4 steps) — depends on combined step 2
-  atac       ATAC-only pipeline (4 steps) — depends on combined step 2
+  atac       ATAC-only pipeline (4 steps) — step 1 depends on combined step 2; step 2 also waits for RNA step 1
 
 Dependency Graph (per dataset):
   COMBINED:  step1 → step2 → step3 → step4 → step5 → step6
                         ↓ (afterok)
   RNA_ONLY:           rna1 → rna2 → rna3 → rna4
                         ↓ (afterok)
-  ATAC_ONLY:         atac1 → atac2 → atac3 → atac4
+  ATAC_ONLY:         atac1 → atac2 → atac3 → atac4  (atac2 also waits for rna1)
 
 Dataset configs:
-  Set CONFIGS_DIR in each pipeline's submit_settings.sh.
+  Set CONFIGS_DIR in each pipeline's chosen settings file.
   Layout: CONFIGS_DIR/SAMPLE_NAME/config.R
   The combined pipeline config is REQUIRED for each dataset.
   RNA-only and ATAC-only configs are optional — if missing, that
@@ -99,6 +119,12 @@ Examples:
 
   # Preview everything
   ./submit_all.sh --dry-run
+
+  # Use external settings files for all three pipelines
+  ./submit_all.sh \
+    --combined-settings /path/to/combined_submit_settings.sh \
+    --rna-settings /path/to/rna_submit_settings.sh \
+    --atac-settings /path/to/atac_submit_settings.sh
 
   # Only T_Cells and E7.5, combined + RNA only
   ./submit_all.sh --datasets T_Cells,E7.5_rep1 --pipelines combined,rna
@@ -137,11 +163,12 @@ fi
 # We namespace all variables to avoid collisions between pipelines.
 
 load_settings() {
-    local p="$1" pfx="$2"
-    local f="${REPO_DIR}/${p}/submit_settings.sh"
+    local p="$1" pfx="$2" f="$3"
     if [ ! -f "$f" ]; then
         echo "ERROR: Settings file not found: $f"
-        echo "  Setup: cp ${p}/submit_settings.template.sh ${p}/submit_settings.sh"
+        echo "  Default location: ${REPO_DIR}/${p}/submit_settings.sh"
+        echo "  You can either copy ${p}/submit_settings.template.sh into the repo"
+        echo "  or pass an external file with the corresponding --*-settings flag."
         exit 1
     fi
     # Clear previous values before sourcing
@@ -151,6 +178,7 @@ load_settings() {
     done
     source "$f"
     # Copy into prefixed variables
+    eval "${pfx}_SETTINGS_FILE=\"$f\""
     eval "${pfx}_PARTITION=\"$PARTITION\""
     eval "${pfx}_CONDA_ENV_R=\"$CONDA_ENV_R\""
     eval "${pfx}_LOG_BASE_DIR=\"$LOG_BASE_DIR\""
@@ -165,9 +193,9 @@ load_settings() {
     done
 }
 
-if $RUN_COMBINED; then load_settings "combined" "COMB"; fi
-if $RUN_RNA;      then load_settings "rna_only" "RNA"; fi
-if $RUN_ATAC;     then load_settings "atac_only" "ATAC"; fi
+if $RUN_COMBINED; then load_settings "combined" "COMB" "$COMBINED_SETTINGS_FILE"; fi
+if $RUN_RNA;      then load_settings "rna_only" "RNA" "$RNA_SETTINGS_FILE"; fi
+if $RUN_ATAC;     then load_settings "atac_only" "ATAC" "$ATAC_SETTINGS_FILE"; fi
 
 # ─── Pipeline step definitions ───────────────────────────────────────────────
 # Combined pipeline: 6 steps
@@ -277,7 +305,7 @@ RNA_CONFIGS_DIR="${RNA_CONFIGS_DIR:-}"
 ATAC_CONFIGS_DIR="${ATAC_CONFIGS_DIR:-}"
 
 if $RUN_COMBINED && [ -z "$COMBINED_CONFIGS_DIR" ]; then
-    echo "ERROR: CONFIGS_DIR is not set in combined/submit_settings.sh"
+    echo "ERROR: CONFIGS_DIR is not set in settings file: ${COMB_SETTINGS_FILE}"
     echo "  Add: CONFIGS_DIR=/path/to/your/configs/combined"
     exit 1
 fi
@@ -315,7 +343,7 @@ fi
 if [ ${#DATASETS[@]} -eq 0 ]; then
     echo "ERROR: No datasets found."
     if $RUN_COMBINED; then
-        echo "  Add configs to CONFIGS_DIR (set in combined/submit_settings.sh):"
+        echo "  Add configs to CONFIGS_DIR (set in ${COMB_SETTINGS_FILE}):"
         echo "    mkdir -p \$CONFIGS_DIR/MY_DATASET"
         echo "    cp combined/R/config_template.R \$CONFIGS_DIR/MY_DATASET/config.R"
     fi
@@ -334,6 +362,15 @@ else
     echo "  Mode:     LIVE SUBMISSION"
 fi
 echo "  Repo:     $REPO_DIR"
+if $RUN_COMBINED; then
+    echo "  Combined settings: ${COMB_SETTINGS_FILE}"
+fi
+if $RUN_RNA; then
+    echo "  RNA settings:      ${RNA_SETTINGS_FILE}"
+fi
+if $RUN_ATAC; then
+    echo "  ATAC settings:     ${ATAC_SETTINGS_FILE}"
+fi
 echo ""
 
 # For each dataset, determine which pipelines have configs
@@ -385,6 +422,7 @@ echo ""
 if $RUN_COMBINED; then
     echo "  Combined pipeline (6 steps):"
     echo "    Partition: $COMB_PARTITION | Conda: $COMB_CONDA_ENV_R | Logs: $COMB_LOG_BASE_DIR"
+    echo "    Settings:  $COMB_SETTINGS_FILE"
     for s in 1 2 3 4 5 6; do
         printf "    %d. %-42s [%s CPUs, %s RAM, %s]\n" \
             "$s" "${COMB_STEP_DESC[$s]}" \
@@ -396,6 +434,7 @@ fi
 if $RUN_RNA && [ ${#DS_HAS_RNA[@]} -gt 0 ]; then
     echo "  RNA-only pipeline (4 steps, starts after combined step 2):"
     echo "    Partition: $RNA_PARTITION | Conda: $RNA_CONDA_ENV_R | Logs: $RNA_LOG_BASE_DIR"
+    echo "    Settings:  $RNA_SETTINGS_FILE"
     for s in 1 2 3 4; do
         printf "    %d. %-42s [%s CPUs, %s RAM, %s]\n" \
             "$s" "${RNA_STEP_DESC[$s]}" \
@@ -405,8 +444,9 @@ if $RUN_RNA && [ ${#DS_HAS_RNA[@]} -gt 0 ]; then
 fi
 
 if $RUN_ATAC && [ ${#DS_HAS_ATAC[@]} -gt 0 ]; then
-    echo "  ATAC-only pipeline (4 steps, starts after combined step 2):"
+    echo "  ATAC-only pipeline (step 1 starts after combined step 2; step 2 waits for RNA step 1):"
     echo "    Partition: $ATAC_PARTITION | Conda: $ATAC_CONDA_ENV_R | Logs: $ATAC_LOG_BASE_DIR"
+    echo "    Settings:  $ATAC_SETTINGS_FILE"
     for s in 1 2 3 4; do
         printf "    %d. %-42s [%s CPUs, %s RAM, %s]\n" \
             "$s" "${ATAC_STEP_DESC[$s]}" \
@@ -430,6 +470,7 @@ for ds in "${DATASETS[@]}"; do
 
     combined_step2_job=""
     combined_chain=""
+    rna_step1_job=""
     rna_chain=""
     atac_chain=""
 
@@ -513,13 +554,18 @@ for ds in "${DATASETS[@]}"; do
             rna_chain="${rna_chain:+$rna_chain → }${RETURNED_JOB_ID}"
             prev_job="$RETURNED_JOB_ID"
             TOTAL_JOBS=$((TOTAL_JOBS + 1))
+
+            if [ "$step" -eq 1 ]; then
+                rna_step1_job="$RETURNED_JOB_ID"
+            fi
+
         done
 
         echo "  │  Chain: ${combined_step2_job:+${combined_step2_job} (combined step 2) → }$rna_chain"
         echo "  └──────────────────────────"
     fi
 
-    # ── ATAC-only pipeline (depends on combined step 2) ───────────────────
+    # ── ATAC-only pipeline (step 1 depends on combined step 2; step 2 also waits for RNA step 1) ───────────────────
     if $RUN_ATAC && [ -n "${DS_HAS_ATAC[$ds]:-}" ]; then
         config_path=$(realpath "${DS_HAS_ATAC[$ds]}")
         log_dir="${ATAC_LOG_BASE_DIR}/${ds}"
@@ -531,6 +577,10 @@ for ds in "${DATASETS[@]}"; do
         fi
 
         prev_job="$combined_step2_job"  # first ATAC step depends on combined step 2
+        if [ -n "$rna_step1_job" ]; then
+            echo "  │  (ATAC step 2 also depends on RNA step 1: job $rna_step1_job)"
+        fi
+
         for step in 1 2 3 4; do
             step_name="${ATAC_STEP_NAMES[$step]}"
             job_name="atac_${step_name}_${ds}"
@@ -540,12 +590,21 @@ for ds in "${DATASETS[@]}"; do
 
             echo "  │  Step $step: ${ATAC_STEP_DESC[$step]}"
 
+            dependency_job="$prev_job"
+            if [ "$step" -eq 2 ] && [ -n "$rna_step1_job" ]; then
+                if [ -n "$dependency_job" ]; then
+                    dependency_job="${dependency_job}:${rna_step1_job}"
+                else
+                    dependency_job="$rna_step1_job"
+                fi
+            fi
+
             submit_step \
                 "$job_name" "$ATAC_PARTITION" "$cpus" "$mem" "$time_limit" \
                 "$log_dir" "$step_name" "$ATAC_CONDA_ENV_R" \
                 "$config_path" "$step" "${REPO_DIR}/atac_only" \
                 "${REPO_DIR}/atac_only/slurm/run_step.sbatch" \
-                "$prev_job"
+                "$dependency_job"
 
             if [ "$RETURNED_JOB_ID" = "FAILED" ]; then
                 echo "  │  ✗ Aborting ATAC chain for $ds"
@@ -583,7 +642,7 @@ echo "  Dependency structure per dataset:"
 echo "    combined(1→2→3→4→5→6)"
 echo "                ↓ after step 2"
 echo "                ├→ rna_only(1→2→3→4)"
-echo "                └→ atac_only(1→2→3→4)"
+echo "                └→ atac_only(1), then atac_only(2→3→4) after RNA step 1"
 echo ""
 echo "  Monitor:  squeue -u $USER"
 echo "  Cancel:   scancel <job_id>"

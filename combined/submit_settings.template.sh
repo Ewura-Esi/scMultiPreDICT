@@ -58,6 +58,73 @@ STEP_6_CPUS=16
 STEP_6_MEM="64G"
 STEP_6_TIME="24:00:00"
 
+# ─── Optional Cross-Dataset Generalization Overrides ─────────────────────────
+# submit_cross_datasets.sh uses STEP_5_* for linear/tree jobs and STEP_6_* for
+# neural-network jobs by default. Uncomment these only if cross-dataset jobs need
+# different resources.
+#
+# CROSS_LINEAR_CPUS=32
+# CROSS_LINEAR_MEM="128G"
+# CROSS_LINEAR_TIME="12:00:00"
+# CROSS_LINEAR_CONDA_ENV="$CONDA_ENV_R"
+#
+# CROSS_NN_CPUS=16
+# CROSS_NN_MEM="64G"
+# CROSS_NN_TIME="24:00:00"
+# CROSS_NN_CONDA_ENV="$CONDA_ENV_R"
+# CROSS_NN_TF_CONDA_ENV="your_r_tensorflow_env"
+#
+# ─── Optional Dense Genome-wide Bin Overrides ────────────────────────────────
+# The dense genome-wide combined workflow has 7 steps:
+#   1 = QC
+#   2 = data splitting
+#   3 = genome-wide binning
+#   4 = metacell creation
+#   5 = feature extraction
+#   6 = linear models
+#   7 = neural network
+#
+# If these are left unset, submit_datasets_bins_dense.sh falls back to the
+# standard STEP_1 ... STEP_6 settings as follows:
+#   dense step 1 -> STEP_1
+#   dense step 2 -> STEP_2
+#   dense step 3 -> STEP_3
+#   dense step 4 -> STEP_3
+#   dense step 5 -> STEP_4
+#   dense step 6 -> STEP_5
+#   dense step 7 -> STEP_6
+#
+# Uncomment and tune these if the genome-wide dense workflow needs different
+# resources than the standard combined pipeline.
+#
+# DENSE_STEP_1_CPUS=8
+# DENSE_STEP_1_MEM="64G"
+# DENSE_STEP_1_TIME="04:00:00"
+#
+# DENSE_STEP_2_CPUS=4
+# DENSE_STEP_2_MEM="32G"
+# DENSE_STEP_2_TIME="01:00:00"
+#
+# DENSE_STEP_3_CPUS=32
+# DENSE_STEP_3_MEM="192G"
+# DENSE_STEP_3_TIME="24:00:00"
+#
+# DENSE_STEP_4_CPUS=32
+# DENSE_STEP_4_MEM="256G"
+# DENSE_STEP_4_TIME="24:00:00"
+#
+# DENSE_STEP_5_CPUS=32
+# DENSE_STEP_5_MEM="256G"
+# DENSE_STEP_5_TIME="12:00:00"
+#
+# DENSE_STEP_6_CPUS=32
+# DENSE_STEP_6_MEM="128G"
+# DENSE_STEP_6_TIME="12:00:00"
+#
+# DENSE_STEP_7_CPUS=16
+# DENSE_STEP_7_MEM="64G"
+# DENSE_STEP_7_TIME="24:00:00"
+#
 # ─── Optional: Python Autoencoder Step (for multivi/scvi_peakvi methods) ────
 # These settings are used if you manually submit the Python autoencoder step
 # (run_step_python.sbatch) before step 3 when using multivi or scvi_peakvi.

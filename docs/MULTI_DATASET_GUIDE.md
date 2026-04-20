@@ -23,7 +23,7 @@ rna_only/
   slurm/
     run_step.sbatch                # Generic parameterized step runner
   submit_settings.template.sh     # Cluster settings template
-  submit_settings.sh              # ← you create (copy from template)
+  submit_settings.sh              # ← optional default location (copy from template)
   submit_datasets.sh              # Master orchestration script
 
 atac_only/                         # Same structure
@@ -34,7 +34,7 @@ combined/                          # Same structure, 6 steps instead of 4
 ```
 
 Per-dataset configs live in an **external directory** (outside the repo), set via
-`CONFIGS_DIR` in `submit_settings.sh`:
+`CONFIGS_DIR` in your chosen settings file:
 
 ```
 CONFIGS_DIR/
@@ -55,7 +55,9 @@ cd rna_only/   # or atac_only/ or combined/
 cp submit_settings.template.sh submit_settings.sh
 ```
 
-Edit `submit_settings.sh`:
+That repo-local `submit_settings.sh` is the default. If you prefer, you can keep the file elsewhere and pass it with `--settings /path/to/file.sh` when you submit.
+
+Edit your chosen settings file:
 - `CONFIGS_DIR` — path to your external configs directory (outside the repo)
 - `PARTITION` — your SLURM partition name
 - `CONDA_ENV_R` — conda environment with R and Bioconductor
@@ -65,7 +67,7 @@ Edit `submit_settings.sh`:
 ### 2. Create Per-Dataset Configs (outside the repo)
 
 ```bash
-# Set your configs base directory (same value as CONFIGS_DIR in submit_settings.sh)
+# Set your configs base directory (same value as CONFIGS_DIR in your chosen settings file)
 CONFIGS_DIR=/path/to/your/configs/combined   # or rna_only / atac_only
 
 # Create one subfolder per dataset
@@ -86,6 +88,10 @@ Edit each config with **dataset-specific** values:
 - Output directories
 - Target gene files
 
+Target gene behavior:
+- Set `HVG_GENE_FILE` / `RANDOM_GENE_FILE` to pre-defined files when reproducing an existing analysis.
+- Leave either path blank to have combined step 2 run `02b_select_target_genes.R` automatically and use the generated file(s).
+
 ### 3. Submit
 
 ```bash
@@ -105,11 +111,14 @@ chmod +x submit_datasets.sh
 
 # Combine options
 ./submit_datasets.sh --datasets E7.5_rep1 --start-step 2 --stop-step 3
+
+# Use a settings file outside the repo
+./submit_datasets.sh --settings /path/to/combined_submit_settings.sh --dry-run
 ```
 
 ## How It Works
 
-1. `submit_datasets.sh` reads `CONFIGS_DIR` from `submit_settings.sh` and scans for `CONFIGS_DIR/*/config.R`
+1. `submit_datasets.sh` reads `CONFIGS_DIR` from the selected settings file and scans for `CONFIGS_DIR/*/config.R`
 2. For each dataset, it submits a chain of SLURM jobs:
    - Step 1 submitted normally
    - Step 2 submitted with `--dependency=afterok:<step1_job_id>`
@@ -145,7 +154,7 @@ scancel -u $USER
 | Step | Name | Script |
 |------|------|--------|
 | 1 | Quality Control | R/01_quality_control.R |
-| 2 | Data Splitting | R/02_data_splitting.R |
+| 2 | Data Splitting + target gene resolution | R/02_data_splitting.R |
 | 3 | Metacell Creation | R/03_metacell_creation_*.R |
 | 4 | Feature Extraction | R/04_feature_extraction.R |
 | 5 | Linear Models (train + predict) | R/05_linear_tree_models.R |
@@ -191,7 +200,7 @@ After combined step 2 finishes, three branches run **in parallel**: combined ste
 
 ### Setup
 
-1. Create `submit_settings.sh` for **each pipeline** you want to run, setting `CONFIGS_DIR` to your external configs path
+1. Create `submit_settings.sh` for **each pipeline** you want to run, or prepare equivalent external settings files, setting `CONFIGS_DIR` to your external configs path
 2. Create matching dataset configs in each pipeline's external `CONFIGS_DIR`:
    ```
    /your/configs/combined/E7.5_rep1/config.R
@@ -205,19 +214,26 @@ After combined step 2 finishes, three branches run **in parallel**: combined ste
 ./submit_all.sh                            # Submit everything
 ./submit_all.sh --pipelines combined,rna   # Skip ATAC
 ./submit_all.sh --datasets T_Cells         # Specific datasets only
+
+# Use external settings files instead of repo-local submit_settings.sh files
+./submit_all.sh \
+  --combined-settings /path/to/combined_submit_settings.sh \
+  --rna-settings /path/to/rna_submit_settings.sh \
+  --atac-settings /path/to/atac_submit_settings.sh \
+  --dry-run
 ```
 
 **Important:** If a dataset has no config in the RNA-only or ATAC-only `CONFIGS_DIR`, that pipeline is automatically skipped for that dataset.
 
 ## Troubleshooting
 
-**"No config.R files found"**: Check that `CONFIGS_DIR` is set correctly in `submit_settings.sh` and that each dataset has a `config.R` at `CONFIGS_DIR/DATASET_NAME/config.R`.
+**"No config.R files found"**: Check that `CONFIGS_DIR` is set correctly in the selected settings file and that each dataset has a `config.R` at `CONFIGS_DIR/DATASET_NAME/config.R`.
 
-**"Settings file not found"**: Copy `submit_settings.template.sh` to `submit_settings.sh`.
+**"Settings file not found"**: Either copy `submit_settings.template.sh` to `submit_settings.sh`, or pass the file explicitly with `--settings` / `--combined-settings` / `--rna-settings` / `--atac-settings`.
 
 **Job fails, rest of chain stays pending**: SLURM's `afterok` dependency means downstream jobs won't start if a predecessor fails. Fix the issue and resubmit from the failed step:
 ```bash
 ./submit_datasets.sh --datasets FAILED_DATASET --start-step FAILED_STEP_NUM
 ```
 
-**Different resources per dataset**: Resource allocation is per-step (not per-dataset). If a specific dataset needs more memory, adjust `submit_settings.sh` to accommodate the largest dataset, or submit that dataset separately with modified settings.
+**Different resources per dataset**: Resource allocation is per-step (not per-dataset). If a specific dataset needs more memory, adjust the selected settings file to accommodate the largest dataset, or submit that dataset separately with modified settings.

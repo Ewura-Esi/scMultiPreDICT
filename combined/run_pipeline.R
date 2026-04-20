@@ -10,6 +10,7 @@
 # Pipeline Steps:
 #   1. Quality Control - Cell filtering based on RNA/ATAC metrics
 #   2. Data Splitting - Stratified train/validation/test partitioning
+#      + automatic target gene selection when required
 #   3. Metacell Creation - k-NN smoothing for noise reduction
 #   4. Feature Extraction - Gene-specific feature matrix construction
 #   5. Model Training - Linear regression and Random Forest models
@@ -31,7 +32,7 @@ args <- commandArgs(trailingOnly = TRUE)
 # Default settings
 config_path <- "config.R"
 start_step <- 1
-stop_step <- 8
+stop_step <- 6
 specific_steps <- NULL
 
 # Argument parsing
@@ -59,13 +60,13 @@ Usage:
 Options:
   --config PATH    Path to configuration file (default: config.R)
   --start N        Begin execution from step N (default: 1)
-  --stop N         Stop execution after step N (default: 8)
+  --stop N         Stop execution after step N (default: 6)
   --steps N,M,...  Execute only specified steps
   --help           Display this help message
 
 Pipeline Steps:
   1: Quality Control
-  2: Data Splitting & Target Gene Selection
+  2: Data Splitting (+ auto target gene selection when needed)
   3: Metacell Creation
   4: Feature Extraction
   5: Linear and Tree-Based Model Training
@@ -126,7 +127,7 @@ cat(sprintf("Metacell script: %s\n", metacell_script))
 step_info <- list(
   list(name = "Quality Control", 
        script = "R/01_quality_control.R"),
-  list(name = "Data Splitting", 
+  list(name = "Data Splitting + Target Gene Resolution", 
        script = "R/02_data_splitting.R"),
   list(name = sprintf("Metacell Creation (%s)", DIM_REDUCTION_METHOD), 
        script = metacell_script),

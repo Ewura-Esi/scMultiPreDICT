@@ -12,7 +12,9 @@ paths out of version control. This directory is intentionally empty.
 cp rna_only/submit_settings.template.sh rna_only/submit_settings.sh
 ```
 
-Edit `rna_only/submit_settings.sh` — set `CONFIGS_DIR` to a folder outside the repo:
+That repo-local `rna_only/submit_settings.sh` is the default. You can also keep the settings file elsewhere and pass it with `rna_only/submit_datasets.sh --settings /path/to/rna_submit_settings.sh`.
+
+Edit your chosen settings file — set `CONFIGS_DIR` to a folder outside the repo:
 ```bash
 CONFIGS_DIR=/path/to/your/configs/rna_only
 ```
@@ -37,6 +39,9 @@ Edit each `config.R` with dataset-specific values:
 cd rna_only/
 ./submit_datasets.sh --dry-run   # preview first
 ./submit_datasets.sh             # submit all datasets
+
+# Or use an external settings file
+./submit_datasets.sh --settings /path/to/rna_submit_settings.sh --dry-run
 ```
 
 ## Expected layout (outside repo)

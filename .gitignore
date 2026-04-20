@@ -88,6 +88,7 @@ config.R
 # SLURM job files
 # ============================================================================
 *.sbatch
+!combined/slurm/run_cross_dataset.sbatch
 slurm-*.out
 *.log
 *.err

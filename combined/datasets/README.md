@@ -12,7 +12,9 @@ paths out of version control. This directory is intentionally empty.
 cp combined/submit_settings.template.sh combined/submit_settings.sh
 ```
 
-Edit `combined/submit_settings.sh` — set `CONFIGS_DIR` to a folder outside the repo:
+That repo-local `combined/submit_settings.sh` is the default. You can also keep the settings file elsewhere and pass it with `combined/submit_datasets.sh --settings /path/to/combined_submit_settings.sh`.
+
+Edit your chosen settings file — set `CONFIGS_DIR` to a folder outside the repo:
 ```bash
 CONFIGS_DIR=/path/to/your/configs/combined
 ```
@@ -33,7 +35,11 @@ Edit each `config.R` with dataset-specific values:
 - `BASE_OUTPUT_DIR`, `BASE_RESULTS_DIR`
 - `SPECIES` — `"mouse"` or `"human"`
 - `DIM_REDUCTION_METHOD`
-- `HVG_GENE_FILE` / `RANDOM_GENE_FILE` (leave empty for auto-selection via Step 2b)
+- `HVG_GENE_FILE` / `RANDOM_GENE_FILE`
+
+Target gene behavior:
+- Set `HVG_GENE_FILE` / `RANDOM_GENE_FILE` to pre-defined files when reproducing a published analysis.
+- Leave either path blank to have combined step 2 run `02b_select_target_genes.R` automatically and use the generated file(s).
 
 ### 3. Submit
 
@@ -41,6 +47,9 @@ Edit each `config.R` with dataset-specific values:
 cd combined/
 ./submit_datasets.sh --dry-run   # preview first
 ./submit_datasets.sh             # submit all datasets
+
+# Or use an external settings file
+./submit_datasets.sh --settings /path/to/combined_submit_settings.sh --dry-run
 ```
 
 ## Expected layout (outside repo)
@@ -62,7 +71,7 @@ The dataset name (subdirectory name) is used for SLURM job names and log directo
 | Step | Name | Description |
 |------|------|-------------|
 | 1 | Quality Control | Cell/gene filtering on RNA + ATAC metrics |
-| 2 | Data Splitting | Stratified train/val/test + target gene selection |
+| 2 | Data Splitting | Stratified train/val/test + automatic target gene selection when needed |
 | 3 | Metacell Creation | kNN smoothing (PCA+LSI, WNN, MultiVI, or scVI+PeakVI) |
 | 4 | Feature Extraction | Gene-specific feature matrix (peaks + expression) |
 | 5 | Linear Models | Ridge, Lasso, Elastic Net, Random Forest |

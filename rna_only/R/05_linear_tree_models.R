@@ -41,6 +41,12 @@ if (!file.exists(config_path)) {
 cat("Loading configuration from:", config_path, "\n")
 source(config_path)
 
+if (!exists("print_output_directories") || !is.function(print_output_directories)) {
+  print_output_directories <- function() {
+    cat("[INFO] Output directory summary not available in this config file.\n")
+  }
+}
+
 
 # =========================================================================
 # LOAD REQUIRED LIBRARIES
@@ -63,8 +69,36 @@ create_output_directories()
 GENE_SET <- MODEL_GENE_SET
 RANDOM_SEED <- SEED_MODEL
 N_TREES <- RF_N_TREES
-NUM_CORES <- min(parallel::detectCores() - 1, MAX_CORES_TRAINING)
-NUM_CORES <- max(1, NUM_CORES)
+resolve_training_cores <- function() {
+  candidate_cores <- c(
+    suppressWarnings(as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", unset = NA))),
+    if (exists("N_CORES", inherits = TRUE)) suppressWarnings(as.integer(N_CORES)) else NA_integer_,
+    if (exists("MAX_CORES_TRAINING", inherits = TRUE)) suppressWarnings(as.integer(MAX_CORES_TRAINING)) else NA_integer_,
+    suppressWarnings(as.integer(parallel::detectCores()))
+  )
+  candidate_cores <- candidate_cores[!is.na(candidate_cores) & candidate_cores > 0]
+  if (length(candidate_cores) == 0) {
+    return(1L)
+  }
+  max(1L, min(candidate_cores))
+}
+
+NUM_CORES <- resolve_training_cores()
+
+# Batch processing configuration
+GENES_PER_BATCH <- if (exists("GENES_PER_BATCH", inherits = TRUE)) {
+  max(1L, as.integer(GENES_PER_BATCH))
+} else {
+  20L  # Default: process 20 genes at a time
+}
+
+# Threads per Random Forest model
+RF_NUM_THREADS <- if (exists("RF_NUM_THREADS", inherits = TRUE)) {
+  max(1L, as.integer(RF_NUM_THREADS))
+} else {
+  1L  # Default: single-threaded RF (safer for gene-level parallelism)
+}
+
 set.seed(RANDOM_SEED)
 
 cat("\n")
@@ -78,6 +112,8 @@ cat(sprintf("  Gene set to process: %s\n", GENE_SET))
 cat(sprintf("  Random seed: %d\n", RANDOM_SEED))
 cat(sprintf("  Random Forest trees: %d\n", N_TREES))
 cat(sprintf("  Parallel cores: %d\n", NUM_CORES))
+cat(sprintf("  Genes per batch: %d\n", GENES_PER_BATCH))
+cat(sprintf("  RF threads per gene: %d\n", RF_NUM_THREADS))
 
 
 # ============================================================================
@@ -188,15 +224,215 @@ r2 <- function(y, p) {
 }
 
 sp <- function(y, p) {
-  suppressWarnings(cor(y, p, method = "spearman", use = "complete.obs"))
+  suppressWarnings(stats::cor(y, p, method = "spearman", use = "complete.obs"))
 }
 
+run_genes_with_fallback <- function(args_list, export_env) {
+  n_total_genes <- length(args_list)
+  
+  run_serial <- function(arg_subset = args_list) {
+    lapply(arg_subset, function(args) {
+      tryCatch({
+        train_models_for_gene(
+          gene_data = args$gene_data,
+          gene_name = args$gene_name,
+          gene_set_name = args$gene_set,
+          output_base_dir = args$set_output_dir,
+          n_trees = args$RF_N_TREES,
+          random_seed = args$SEED_MODEL,
+          save_trained_models = args$SAVE_TRAINED_MODELS
+        )
+      }, error = function(e) {
+        data.frame(
+          Gene = args$gene_name,
+          Error = as.character(e$message),
+          stringsAsFactors = FALSE
+        )
+      })
+    })
+  }
+
+  if (NUM_CORES <= 1) {
+    cat("Using serial processing (1 core).
+")
+    return(run_serial())
+  }
+
+  genes_per_batch <- min(GENES_PER_BATCH, n_total_genes)
+  n_workers <- min(NUM_CORES, genes_per_batch)
+  n_batches <- ceiling(n_total_genes / genes_per_batch)
+
+  cat(sprintf("
+Batch Processing Configuration:
+"))
+  cat(sprintf("  Total genes: %d
+", n_total_genes))
+  cat(sprintf("  Genes per batch: %d
+", genes_per_batch))
+  cat(sprintf("  Number of batches: %d
+", n_batches))
+  cat(sprintf("  Workers per batch: %d
+", n_workers))
+
+  batch_indices <- split(1:n_total_genes, ceiling(seq_along(1:n_total_genes) / genes_per_batch))
+
+  all_results <- vector("list", n_total_genes)
+  names(all_results) <- vapply(args_list, function(x) x$gene_name, character(1))
+
+  cluster_type <- "PSOCK"
+
+  worker_export_env <- new.env(parent = baseenv())
+  worker_export_env$scale_mm <- scale_mm
+  worker_export_env$rmse <- rmse
+  worker_export_env$r2 <- r2
+  worker_export_env$sp <- sp
+  worker_export_env$pred_df <- pred_df
+  worker_export_env$RF_NUM_THREADS <- RF_NUM_THREADS
+  worker_export_env$SAMPLE_NAME <- SAMPLE_NAME
+  worker_export_env$train_models_for_gene <- train_models_for_gene
+  worker_export_env$process_wrapper <- function(args) {
+    Sys.setenv(
+      OMP_NUM_THREADS = "1",
+      MKL_NUM_THREADS = "1",
+      OPENBLAS_NUM_THREADS = "1",
+      VECLIB_MAXIMUM_THREADS = "1"
+    )
+    loadNamespace("Matrix")
+
+    tryCatch({
+      train_models_for_gene(
+        gene_data = args$gene_data,
+        gene_name = args$gene_name,
+        gene_set_name = args$gene_set,
+        output_base_dir = args$set_output_dir,
+        n_trees = args$RF_N_TREES,
+        random_seed = args$SEED_MODEL,
+        save_trained_models = args$SAVE_TRAINED_MODELS
+      )
+    }, error = function(e) {
+      data.frame(
+        Gene = args$gene_name,
+        Error = as.character(e$message),
+        stringsAsFactors = FALSE
+      )
+    })
+  }
+
+  for (fn_name in c("scale_mm", "rmse", "r2", "sp", "pred_df", "train_models_for_gene", "process_wrapper")) {
+    environment(worker_export_env[[fn_name]]) <- worker_export_env
+  }
+
+  for (batch_idx in seq_along(batch_indices)) {
+    cat(sprintf("
+--- Batch %d/%d ---
+", batch_idx, n_batches))
+
+    batch_genes_idx <- batch_indices[[batch_idx]]
+    batch_genes <- args_list[batch_genes_idx]
+    n_genes_in_batch <- length(batch_genes)
+    batch_workers <- min(n_workers, n_genes_in_batch)
+
+    cat(sprintf("Processing genes %d-%d (%d genes)...
+",
+                min(batch_genes_idx), max(batch_genes_idx), n_genes_in_batch))
+
+    batch_start_time <- Sys.time()
+
+    cl <- NULL
+    batch_results <- tryCatch({
+      worker_log_file <- file.path(
+        batch_genes[[1]]$set_output_dir,
+        sprintf("psock_workers_batch_%03d.log", batch_idx)
+      )
+      if (file.exists(worker_log_file)) {
+        file.remove(worker_log_file)
+      }
+
+      cat(sprintf("Setting up PSOCK cluster with %d workers...
+", batch_workers))
+      cat(sprintf("Worker log file: %s
+", worker_log_file))
+      cl <- parallel::makeCluster(
+        batch_workers,
+        type = cluster_type,
+        outfile = worker_log_file,
+        setup_strategy = "sequential"
+      )
+      cat("Cluster created successfully.
+")
+      cat("Setting up workers...
+")
+      cat("Workers ready.
+")
+      cat("Starting parallel processing...
+")
+
+      results <- parallel::parLapply(cl, batch_genes, worker_export_env$process_wrapper)
+
+      cat("Parallel processing completed.
+")
+      try(parallel::stopCluster(cl), silent = TRUE)
+      cl <- NULL
+      results
+    }, error = function(e) {
+      if (!is.null(cl)) {
+        try(parallel::stopCluster(cl), silent = TRUE)
+        cl <- NULL
+      }
+      cat(sprintf("WARNING: Parallel execution failed for batch %d
+", batch_idx))
+      cat(sprintf("  Error message: %s
+", conditionMessage(e)))
+      cat(sprintf("  Error class: %s
+", paste(class(e), collapse = ", ")))
+      cat("Falling back to serial processing for this batch.
+")
+      run_serial(batch_genes)
+    })
+
+    all_results[batch_genes_idx] <- batch_results
+
+    batch_end_time <- Sys.time()
+    batch_elapsed <- as.numeric(difftime(batch_end_time, batch_start_time, units = "secs"))
+    genes_per_sec <- n_genes_in_batch / batch_elapsed
+
+    cat(sprintf("Batch %d completed in %.1f seconds (%.2f genes/sec)
+",
+                batch_idx, batch_elapsed, genes_per_sec))
+
+    if (batch_idx < n_batches) {
+      remaining_genes <- n_total_genes - max(batch_genes_idx)
+      est_remaining_sec <- remaining_genes / genes_per_sec
+      est_remaining_min <- est_remaining_sec / 60
+      est_remaining_hr <- est_remaining_min / 60
+
+      if (est_remaining_hr >= 1) {
+        cat(sprintf("Estimated time remaining: %.1f hours
+", est_remaining_hr))
+      } else if (est_remaining_min >= 1) {
+        cat(sprintf("Estimated time remaining: %.1f minutes
+", est_remaining_min))
+      } else {
+        cat(sprintf("Estimated time remaining: %.1f seconds
+", est_remaining_sec))
+      }
+    }
+  }
+
+  cat(sprintf("
+✓ All %d batches completed!
+", n_batches))
+
+  return(all_results)
+}
+
+# Generate predictions from a fitted OLS model
 pred_df <- function(fit, X) {
   if (is.null(fit)) {
     return(rep(NA_real_, nrow(X)))
-  } else {
-    return(as.numeric(predict(fit, as.data.frame(X))))
   }
+
+  as.numeric(stats::predict(fit, as.data.frame(X)))
 }
 
 # ============================================================================
@@ -204,7 +440,8 @@ pred_df <- function(fit, X) {
 # ============================================================================
 
 train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_base_dir, 
-                                  n_trees = 500, random_seed = 123) {
+                                  n_trees = 500, random_seed = 123,
+                                  save_trained_models = TRUE) {
   
   # Extract data
   X_tr <- gene_data$train$X
@@ -241,34 +478,39 @@ train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_ba
   
   # OLS
   df_tr <- data.frame(y = y_tr, as.data.frame(X_tr), check.names = FALSE)
-  ols <- tryCatch(lm(y ~ ., data = df_tr), error = function(e) NULL)
+  ols <- tryCatch(
+    stats::lm(y ~ ., data = df_tr, model = FALSE, x = FALSE, y = FALSE, qr = TRUE),
+    error = function(e) NULL
+  )
   
   # Ridge
   rid <- tryCatch(
-    cv.glmnet(X_tr, y_tr, alpha = 0, family = "gaussian", standardize = FALSE),
+    glmnet::cv.glmnet(X_tr, y_tr, alpha = 0, family = "gaussian", standardize = FALSE),
     error = function(e) NULL
   )
   
   # Lasso
   las <- tryCatch(
-    cv.glmnet(X_tr, y_tr, alpha = 1, family = "gaussian", standardize = FALSE),
+    glmnet::cv.glmnet(X_tr, y_tr, alpha = 1, family = "gaussian", standardize = FALSE),
     error = function(e) NULL
   )
   
   # Elastic Net
   ene <- tryCatch(
-    cv.glmnet(X_tr, y_tr, alpha = 0.5, family = "gaussian", standardize = FALSE),
+    glmnet::cv.glmnet(X_tr, y_tr, alpha = 0.5, family = "gaussian", standardize = FALSE),
     error = function(e) NULL
   )
   
   # Random Forest
   rf <- tryCatch(
-    ranger(
+    ranger::ranger(
       x = X_tr, y = y_tr,
       mtry = max(1, floor(ncol(X_tr)/3)),
       num.trees = n_trees,
       seed = random_seed,
-      importance = "impurity"
+      importance = "impurity",
+      num.threads = RF_NUM_THREADS,
+      write.forest = TRUE
     ),
     error = function(e) NULL
   )
@@ -288,13 +530,13 @@ train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_ba
       va <- pred_df(model_obj, X_va)
       te <- pred_df(model_obj, X_te)
     } else if (model_type == "RF") {
-      tr <- as.numeric(predict(model_obj, data = as.data.frame(X_tr))$predictions)
-      va <- as.numeric(predict(model_obj, data = as.data.frame(X_va))$predictions)
-      te <- as.numeric(predict(model_obj, data = as.data.frame(X_te))$predictions)
+      tr <- as.numeric(stats::predict(model_obj, data = as.data.frame(X_tr))$predictions)
+      va <- as.numeric(stats::predict(model_obj, data = as.data.frame(X_va))$predictions)
+      te <- as.numeric(stats::predict(model_obj, data = as.data.frame(X_te))$predictions)
     } else {
-      tr <- as.numeric(predict(model_obj, X_tr, s = "lambda.min"))
-      va <- as.numeric(predict(model_obj, X_va, s = "lambda.min"))
-      te <- as.numeric(predict(model_obj, X_te, s = "lambda.min"))
+      tr <- as.numeric(stats::predict(model_obj, X_tr, s = "lambda.min"))
+      va <- as.numeric(stats::predict(model_obj, X_va, s = "lambda.min"))
+      te <- as.numeric(stats::predict(model_obj, X_te, s = "lambda.min"))
     }
     
     return(list(train = tr, val = va, test = te))
@@ -336,12 +578,23 @@ train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_ba
   all_metrics$GeneSet <- gene_set_name
   all_metrics$N_Features <- gene_data$n_hvg_features
   all_metrics$Feature_Type <- "RNA_only"
+
+  available_models <- Filter(
+    function(x) !is.null(x),
+    list(
+      OLS = ols,
+      Ridge = rid,
+      Lasso = las,
+      ElasticNet = ene,
+      RandomForest = rf
+    )
+  )
   
   # Save results
   gene_output_dir <- file.path(output_base_dir, gene_name)
   dir.create(gene_output_dir, showWarnings = FALSE, recursive = TRUE)
   
-  write.csv(all_metrics, file.path(gene_output_dir, "metrics.csv"), row.names = FALSE)
+  utils::write.csv(all_metrics, file.path(gene_output_dir, "metrics.csv"), row.names = FALSE)
   
   # Save predictions
   preds_train <- data.frame(
@@ -353,7 +606,7 @@ train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_ba
     ElasticNet = enet_preds$train,
     RandomForest = rf_preds$train
   )
-  write.csv(preds_train, file.path(gene_output_dir, "predictions_train.csv"), row.names = FALSE)
+  utils::write.csv(preds_train, file.path(gene_output_dir, "predictions_train.csv"), row.names = FALSE)
   
   preds_val <- data.frame(
     cell = cells_va,
@@ -364,7 +617,7 @@ train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_ba
     ElasticNet = enet_preds$val,
     RandomForest = rf_preds$val
   )
-  write.csv(preds_val, file.path(gene_output_dir, "predictions_val.csv"), row.names = FALSE)
+  utils::write.csv(preds_val, file.path(gene_output_dir, "predictions_val.csv"), row.names = FALSE)
   
   preds_test <- data.frame(
     cell = cells_te,
@@ -375,7 +628,69 @@ train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_ba
     ElasticNet = enet_preds$test,
     RandomForest = rf_preds$test
   )
-  write.csv(preds_test, file.path(gene_output_dir, "predictions_test.csv"), row.names = FALSE)
+  utils::write.csv(preds_test, file.path(gene_output_dir, "predictions_test.csv"), row.names = FALSE)
+
+  if (isTRUE(save_trained_models)) {
+    validation_metrics <- all_metrics[
+      all_metrics$Split == "Val" & all_metrics$Model %in% names(available_models),
+      c("Model", "RMSE", "R2", "Spearman"),
+      drop = FALSE
+    ]
+
+    if (nrow(validation_metrics) > 0) {
+      validation_metrics$rank_r2 <- ifelse(is.na(validation_metrics$R2), -Inf, validation_metrics$R2)
+      validation_metrics$rank_spearman <- ifelse(is.na(validation_metrics$Spearman), -Inf, validation_metrics$Spearman)
+      validation_metrics$rank_rmse <- ifelse(is.na(validation_metrics$RMSE), Inf, validation_metrics$RMSE)
+      validation_metrics <- validation_metrics[
+        order(
+          -validation_metrics$rank_r2,
+          -validation_metrics$rank_spearman,
+          validation_metrics$rank_rmse,
+          validation_metrics$Model
+        ),
+        ,
+        drop = FALSE
+      ]
+
+      best_model_name <- validation_metrics$Model[[1]]
+      best_model_bundle <- list(
+        metadata = list(
+          sample_name = SAMPLE_NAME,
+          gene_name = gene_name,
+          gene_set = gene_set_name,
+          feature_type = "RNA_only",
+          saved_at = Sys.time(),
+          random_seed = random_seed,
+          n_trees = n_trees,
+          n_hvg_features = gene_data$n_hvg_features,
+          n_train_cells = nrow(X_tr),
+          n_validation_cells = nrow(X_va),
+          n_test_cells = nrow(X_te),
+          selected_model = best_model_name,
+          selection_split = "Val",
+          selection_rule = "Highest validation R2, then highest validation Spearman, then lowest validation RMSE"
+        ),
+        preprocessing = list(
+          feature_names = colnames(X_tr),
+          original_features = original_features,
+          mins = mins,
+          ranges = ranges,
+          zero_variance_features = colnames(X_tr)[zerov]
+        ),
+        selection_metrics = validation_metrics[, c("Model", "RMSE", "R2", "Spearman"), drop = FALSE],
+        best_model = list(
+          name = best_model_name,
+          fit = available_models[[best_model_name]]
+        )
+      )
+
+      saveRDS(
+        best_model_bundle,
+        file.path(gene_output_dir, "trained_models.rds"),
+        compress = "xz"
+      )
+    }
+  }
   
   # Save RF importance
   if (!is.null(rf)) {
@@ -385,7 +700,7 @@ train_models_for_gene <- function(gene_data, gene_name, gene_set_name, output_ba
       Original_Feature = original_features
     )
     rf_importance <- rf_importance[order(rf_importance$Importance, decreasing = TRUE), ]
-    write.csv(rf_importance, file.path(gene_output_dir, "rf_importance.csv"), row.names = FALSE)
+    utils::write.csv(rf_importance, file.path(gene_output_dir, "rf_importance.csv"), row.names = FALSE)
   }
   
   return(all_metrics)
@@ -400,17 +715,22 @@ print_output_directories()
 # Create output directories
 create_output_directories()
 
+SAVE_TRAINED_MODELS <- if (exists("SAVE_TRAINED_MODELS", inherits = TRUE)) {
+  isTRUE(get("SAVE_TRAINED_MODELS", inherits = TRUE))
+} else {
+  TRUE
+}
+
 cat("\n")
 cat("=", rep("=", 70), "\n", sep = "")
 cat("STEP 070: Model Training (scRNA-only)\n")
 cat("=", rep("=", 70), "\n\n", sep = "")
 
 cat(sprintf("Dimensionality Reduction Method: %s\n", DIM_REDUCTION_METHOD))
-cat(sprintf("Output directory: %s\n\n", OUTPUT_MODELS_LINEAR_DIR))
+cat(sprintf("Output directory: %s\n", OUTPUT_MODELS_LINEAR_DIR))
+cat(sprintf("Save trained models: %s\n\n", if (SAVE_TRAINED_MODELS) "yes" else "no"))
 
 # Parallel processing setup
-NUM_CORES <- min(parallel::detectCores() - 1, MAX_CORES_TRAINING)
-NUM_CORES <- max(1, NUM_CORES)
 cat(sprintf("Using %d cores for parallel processing\n\n", NUM_CORES))
 
 set.seed(SEED_MODEL)
@@ -473,21 +793,6 @@ for (gene_set in gene_sets_to_process) {
   # Train models for all genes in parallel
   cat(sprintf("\nTraining models for %d genes...\n", length(gene_features)))
   
-  # Register parallel backend
-  cl <- makeCluster(NUM_CORES)
-  registerDoParallel(cl)
-  
-  # Export necessary functions and packages to workers
-  clusterExport(cl, c("scale_mm", "rmse", "r2", "sp", "pred_df", "train_models_for_gene",
-                      "RF_N_TREES", "SEED_MODEL", "gene_features"))
-  clusterEvalQ(cl, {
-    suppressPackageStartupMessages({
-      library(glmnet)
-      library(ranger)
-      library(dplyr)
-    })
-  })
-  
   # Train models in parallel
   gene_names <- names(gene_features)
   
@@ -499,30 +804,12 @@ for (gene_set in gene_sets_to_process) {
       gene_set = gene_set,
       set_output_dir = set_output_dir,
       RF_N_TREES = RF_N_TREES,
-      SEED_MODEL = SEED_MODEL
+      SEED_MODEL = SEED_MODEL,
+      SAVE_TRAINED_MODELS = SAVE_TRAINED_MODELS
     )
   })
   
-  results_list <- parLapply(cl, args_list, function(args) {
-    tryCatch({
-      train_models_for_gene(
-        gene_data = args$gene_data,
-        gene_name = args$gene_name,
-        gene_set_name = args$gene_set,
-        output_base_dir = args$set_output_dir,
-        n_trees = args$RF_N_TREES,
-        random_seed = args$SEED_MODEL
-      )
-    }, error = function(e) {
-      return(data.frame(
-        Gene = args$gene_name,
-        Error = as.character(e$message),
-        stringsAsFactors = FALSE
-      ))
-    })
-  })
-  
-  stopCluster(cl)
+  results_list <- run_genes_with_fallback(args_list, environment())
   
   # Combine results
   results_df <- dplyr::bind_rows(results_list)
@@ -539,8 +826,36 @@ for (gene_set in gene_sets_to_process) {
   
   # Save aggregated results
   agg_file <- file.path(set_output_dir, "aggregated_metrics.csv")
-  write.csv(results_df, agg_file, row.names = FALSE)
+  utils::write.csv(results_df, agg_file, row.names = FALSE)
   cat(sprintf("\nSaved aggregated metrics: %s\n", agg_file))
+  
+  if (nrow(results_df) > 0 && "R2" %in% colnames(results_df)) {
+    summary_stats_gene_set <- results_df %>%
+      group_by(Model, Split) %>%
+      summarise(
+        N_Genes = n_distinct(Gene),
+        Median_R2 = median(R2, na.rm = TRUE),
+        Median_RMSE = median(RMSE, na.rm = TRUE),
+        Median_Spearman = median(Spearman, na.rm = TRUE),
+        Mean_R2 = mean(R2, na.rm = TRUE),
+        SD_R2 = sd(R2, na.rm = TRUE),
+        Mean_RMSE = mean(RMSE, na.rm = TRUE),
+        Mean_Spearman = mean(Spearman, na.rm = TRUE),
+        .groups = "drop"
+      )
+
+    summary_file_gene_set <- file.path(set_output_dir, "summary_statistics.csv")
+    utils::write.csv(summary_stats_gene_set, summary_file_gene_set, row.names = FALSE)
+    cat(sprintf("Saved summary statistics: %s\n", summary_file_gene_set))
+
+    cat("\nPerformance Summary (Test Set, median-based):\n")
+    print(
+      summary_stats_gene_set %>%
+        filter(Split == "Test") %>%
+        select(Model, Split, N_Genes, Median_R2, SD_R2, Median_RMSE, Median_Spearman),
+      n = Inf
+    )
+  }
   
   all_results[[gene_set]] <- results_df
   
@@ -716,8 +1031,10 @@ if (nrow(combined_results) > 0 && "R2" %in% colnames(combined_results)) {
   summary_stats <- test_results %>%
     group_by(Model) %>%
     summarise(
-      Mean_R2 = mean(R2, na.rm = TRUE),
       Median_R2 = median(R2, na.rm = TRUE),
+      Median_Spearman = median(Spearman, na.rm = TRUE),
+      Median_RMSE = median(RMSE, na.rm = TRUE),
+      Mean_R2 = mean(R2, na.rm = TRUE),
       SD_R2 = sd(R2, na.rm = TRUE),
       Mean_Spearman = mean(Spearman, na.rm = TRUE),
       Mean_RMSE = mean(RMSE, na.rm = TRUE),
@@ -726,12 +1043,14 @@ if (nrow(combined_results) > 0 && "R2" %in% colnames(combined_results)) {
     )
   
   summary_file <- file.path(plots_dir, paste0(SAMPLE_NAME, "_model_summary_stats.csv"))
-  write.csv(summary_stats, summary_file, row.names = FALSE)
+  utils::write.csv(summary_stats, summary_file, row.names = FALSE)
   cat(sprintf("Saved summary statistics: %s\n", summary_file))
   
   # Print summary
-  cat("\n=== MODEL PERFORMANCE SUMMARY (Test Set) ===\n\n")
-  print(summary_stats)
+  cat("\n=== MODEL PERFORMANCE SUMMARY (Test Set, median-based) ===\n\n")
+  print(summary_stats %>% select(
+    Model, Median_R2, SD_R2, Median_Spearman, Median_RMSE, N_Positive_R2
+  ))
 }
 
 # ============================================================================
@@ -757,6 +1076,9 @@ cat("  - predictions_train.csv\n")
 cat("  - predictions_val.csv\n")
 cat("  - predictions_test.csv\n")
 cat("  - rf_importance.csv (Random Forest feature importance)\n")
+if (SAVE_TRAINED_MODELS) {
+  cat("  - trained_models.rds (validation-best model + preprocessing metadata)\n")
+}
 
 cat("\nAggregated results:\n")
 for (gene_set in gene_sets_to_process) {

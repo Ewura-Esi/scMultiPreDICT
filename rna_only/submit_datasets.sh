@@ -10,6 +10,7 @@
 # Setup:
 #   1. Copy submit_settings.template.sh → submit_settings.sh, edit for cluster
 #      (including CONFIGS_DIR — the external directory for per-dataset configs)
+#      OR keep the settings file elsewhere and pass --settings /path/to/file.sh
 #   2. Create per-dataset configs outside the repo:
 #        mkdir -p CONFIGS_DIR/MY_DATASET
 #        cp R/config_template.R CONFIGS_DIR/MY_DATASET/config.R
@@ -21,6 +22,7 @@
 #   ./submit_datasets.sh --datasets d1,d2     # Submit only specified datasets
 #   ./submit_datasets.sh --start-step 2       # Start from step 2
 #   ./submit_datasets.sh --stop-step 3        # Stop after step 3
+#   ./submit_datasets.sh --settings /path/to/rna_submit_settings.sh
 #   ./submit_datasets.sh --help               # Show full usage
 #
 # Pipeline Steps (serial within each dataset):
@@ -35,17 +37,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIPELINE_DIR="$SCRIPT_DIR"
-
-# ─── Load cluster settings ──────────────────────────────────────────────────
-SETTINGS_FILE="${PIPELINE_DIR}/submit_settings.sh"
-if [ ! -f "$SETTINGS_FILE" ]; then
-    echo "ERROR: Settings file not found: $SETTINGS_FILE"
-    echo ""
-    echo "Setup: cp submit_settings.template.sh submit_settings.sh"
-    echo "Then edit submit_settings.sh with your cluster configuration."
-    exit 1
-fi
-source "$SETTINGS_FILE"
+DEFAULT_SETTINGS_FILE="${PIPELINE_DIR}/submit_settings.sh"
+SETTINGS_FILE="${SCMULTIPREDICT_SETTINGS:-$DEFAULT_SETTINGS_FILE}"
 
 # ─── Pipeline step definitions ───────────────────────────────────────────────
 NUM_STEPS=4
@@ -83,6 +76,8 @@ while [[ $# -gt 0 ]]; do
             START_STEP="$2"; shift 2 ;;
         --stop-step)
             STOP_STEP="$2"; shift 2 ;;
+        --settings)
+            SETTINGS_FILE="$2"; shift 2 ;;
         --help|-h)
             cat << 'EOF'
 Multi-Dataset Pipeline Submission - RNA-only
@@ -94,6 +89,7 @@ Options:
   --datasets d1,d2      Submit only named datasets (comma-separated)
   --start-step N        Start pipeline from step N (default: 1)
   --stop-step N         Stop pipeline after step N (default: 4)
+  --settings PATH       Use a submit_settings.sh outside the repo
   --help, -h            Show this help message
 
 Steps:
@@ -109,6 +105,9 @@ Examples:
   # Dry run to preview job chain
   ./submit_datasets.sh --dry-run
 
+  # Use an external settings file
+  ./submit_datasets.sh --settings /path/to/rna_submit_settings.sh
+
   # Submit only E7.5_rep1 and T_Cells starting from step 2
   ./submit_datasets.sh --datasets E7.5_rep1,T_Cells --start-step 2
 
@@ -121,11 +120,24 @@ EOF
     esac
 done
 
+# ─── Load cluster settings ──────────────────────────────────────────────────
+if [ ! -f "$SETTINGS_FILE" ]; then
+    echo "ERROR: Settings file not found: $SETTINGS_FILE"
+    echo ""
+    echo "Default location: $DEFAULT_SETTINGS_FILE"
+    echo "You can either:"
+    echo "  1. Copy submit_settings.template.sh to ${DEFAULT_SETTINGS_FILE}"
+    echo "  2. Pass --settings /path/to/submit_settings.sh"
+    echo "  3. Export SCMULTIPREDICT_SETTINGS=/path/to/submit_settings.sh"
+    exit 1
+fi
+source "$SETTINGS_FILE"
+
 # ─── Discover dataset configs ────────────────────────────────────────────────
 if [ -z "${CONFIGS_DIR:-}" ]; then
-    echo "ERROR: CONFIGS_DIR is not set in submit_settings.sh"
+    echo "ERROR: CONFIGS_DIR is not set in settings file: $SETTINGS_FILE"
     echo ""
-    echo "Add to submit_settings.sh:"
+    echo "Add to the settings file:"
     echo "  CONFIGS_DIR=/path/to/your/configs/rna_only"
     echo ""
     echo "Expected layout:"
@@ -188,6 +200,7 @@ echo "║                   RNA-only Pipeline                         ║"
 echo "╚══════════════════════════════════════════════════════════════╝"
 echo ""
 echo "  Pipeline dir:  $PIPELINE_DIR"
+echo "  Settings:      $SETTINGS_FILE"
 echo "  Partition:     $PARTITION"
 echo "  Conda env:     $CONDA_ENV_R"
 echo "  Log dir:       $LOG_BASE_DIR"

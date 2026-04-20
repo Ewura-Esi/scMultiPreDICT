@@ -45,6 +45,61 @@ if (!file.exists(config_path)) {
 cat("Loading configuration from:", config_path, "\n")
 source(config_path)
 
+should_run_target_gene_selection <- function() {
+  if (exists("RUN_TARGET_GENE_SELECTION", inherits = TRUE)) {
+    return(isTRUE(get("RUN_TARGET_GENE_SELECTION", inherits = TRUE)))
+  }
+
+  normalize_optional_path_local <- function(path_value) {
+    if (is.null(path_value) || length(path_value) == 0) {
+      return("")
+    }
+
+    path_value <- trimws(as.character(path_value[[1]]))
+    if (!nzchar(path_value)) {
+      return("")
+    }
+
+    path_value
+  }
+
+  model_gene_set <- if (exists("MODEL_GENE_SET", inherits = TRUE)) MODEL_GENE_SET else "both"
+  hvg_path <- if (exists("HVG_GENE_FILE", inherits = TRUE)) HVG_GENE_FILE else ""
+  random_path <- if (exists("RANDOM_GENE_FILE", inherits = TRUE)) RANDOM_GENE_FILE else ""
+
+  need_hvg <- model_gene_set %in% c("HVG", "both") &&
+    !nzchar(normalize_optional_path_local(hvg_path))
+  need_random <- model_gene_set %in% c("Random_genes", "both") &&
+    !nzchar(normalize_optional_path_local(random_path))
+
+  need_hvg || need_random
+}
+
+resolve_target_gene_script <- function() {
+  candidate_paths <- c(
+    file.path(script_dir, "02b_select_target_genes.R"),
+    file.path(script_dir, "R", "02b_select_target_genes.R")
+  )
+
+  if (exists("REPO_DIR", inherits = TRUE) && nzchar(REPO_DIR)) {
+    candidate_paths <- c(
+      candidate_paths,
+      file.path(REPO_DIR, "combined", "R", "02b_select_target_genes.R")
+    )
+  }
+
+  existing_paths <- candidate_paths[file.exists(candidate_paths)]
+  if (length(existing_paths) == 0) {
+    stop(
+      "Could not locate 02b_select_target_genes.R.\n",
+      "Checked:\n  - ",
+      paste(candidate_paths, collapse = "\n  - ")
+    )
+  }
+
+  normalizePath(existing_paths[[1]], mustWork = TRUE)
+}
+
 # ============================================================================
 # LOAD REQUIRED LIBRARIES
 # ============================================================================
@@ -194,6 +249,23 @@ summary_df <- data.frame(
 summary_file <- file.path(OUTPUT_SPLITS_DIR, "split_summary.csv")
 write.csv(summary_df, summary_file, row.names = FALSE)
 cat(sprintf("Saved: %s\n", summary_file))
+
+# ============================================================================
+# OPTIONAL TARGET GENE GENERATION
+# ============================================================================
+if (should_run_target_gene_selection()) {
+  target_gene_script <- resolve_target_gene_script()
+  cat("\n")
+  cat("=", rep("=", 70), "\n", sep = "")
+  cat("AUTO TARGET GENE SELECTION\n")
+  cat("=", rep("=", 70), "\n\n", sep = "")
+  cat("Required target gene file(s) are missing from config.R.\n")
+  cat("Running 02b_select_target_genes.R automatically using the newly created splits.\n\n")
+  cat("Resolved target gene script:", target_gene_script, "\n\n")
+  source(target_gene_script, local = new.env())
+} else {
+  cat("\n[INFO] Using provided target gene list(s); automatic Step 02b generation skipped.\n")
+}
 
 # ============================================================================
 # COMPLETION MESSAGE

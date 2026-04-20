@@ -50,6 +50,12 @@ if (!file.exists(config_path)) {
 cat("Loading configuration from:", config_path, "\n")
 source(config_path)
 
+if (!exists("print_output_directories") || !is.function(print_output_directories)) {
+  print_output_directories <- function() {
+    cat("[INFO] Output directory summary not available in this config file.\n")
+  }
+}
+
 # ============================================================================
 # LOAD REQUIRED LIBRARIES
 # ============================================================================

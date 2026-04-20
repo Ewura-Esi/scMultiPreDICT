@@ -115,7 +115,7 @@ The old sbatch files (like `step_030_YOUR_SAMPLE_NAME.sbatch`) had everything **
 │                       submit_datasets.sh                            │
 │                      (the orchestrator)                             │
 │                                                                     │
-│  Reads submit_settings.sh  →  cluster config (partition, RAM, etc.) │
+│  Reads the selected settings file  →  cluster config (partition, RAM, etc.) │
 │  Reads CONFIGS_DIR/*/config.R →  one per dataset                   │
 │  Submits slurm/run_step.sbatch with --dependency chains            │
 └─────────────────────────────────────────────────────────────────────┘
@@ -150,7 +150,7 @@ Inside `run_step.sbatch`, `$CONFIG_PATH`, `$STEP_NUM`, etc. are available as reg
 Instead of one `config.R` that you keep overwriting, each dataset gets its **own** config file stored **outside the repo** in your `CONFIGS_DIR`:
 
 ```
-CONFIGS_DIR/                          ← set in submit_settings.sh
+CONFIGS_DIR/                          ← set in your chosen settings file
   E7.5_rep1/
     config.R    ← paths/settings for E7.5_rep1
   E7.5_rep2/
@@ -166,7 +166,7 @@ Each is a copy of `config_template.R` with dataset-specific values filled in (SA
 This bash script automates the "submit chains" pattern. Here's the logic in pseudocode:
 
 ```
-load cluster settings from submit_settings.sh  (includes CONFIGS_DIR)
+load cluster settings from the selected settings file  (includes CONFIGS_DIR)
 find all config.R files at CONFIGS_DIR/*/config.R
 
 for each config file:
@@ -187,6 +187,8 @@ for each config file:
 Because the outer loop processes each dataset independently, dataset chains have no cross-dependencies and run **in parallel**.
 
 #### Cluster settings (`submit_settings.sh`)
+
+The default location is `<pipeline>/submit_settings.sh`, but each submission script can also use an external file via `--settings` (or `--combined-settings` / `--rna-settings` / `--atac-settings` for `submit_all.sh`).
 
 This separates **cluster-specific stuff** (partition name, conda env, how much RAM per step) from **dataset-specific stuff** (paths, species, etc.):
 
@@ -213,7 +215,7 @@ You configure cluster settings once, dataset configs once each, and you're done.
 
 *(Example below uses the combined pipeline — 6 steps. For rna_only/atac_only, the same pattern applies with 4 steps.)*
 
-1. Reads `submit_settings.sh` for cluster config (partition, RAM, etc.)
+1. Reads the selected settings file for cluster config (partition, RAM, etc.)
 2. Scans `CONFIGS_DIR/*/config.R` — finds 3 folders → 3 datasets
 3. For **E7.5_rep1**: submits step 1 (gets job 100), step 2 depends on 100 (gets 101), ..., step 6 depends on 104 (gets 105)
 4. For **E7.5_rep2**: submits step 1 (gets 106), step 2 depends on 106 (gets 107), ... (**no link to jobs 100–105!**)
@@ -241,7 +243,7 @@ SLURM runs as many as the cluster allows simultaneously. Each dataset's steps wa
 ## How to Add a New Dataset in the Future
 
 ```bash
-# Set CONFIGS_DIR to match what's in your submit_settings.sh
+# Set CONFIGS_DIR to match what's in your chosen settings file
 CONFIGS_DIR=/path/to/your/configs/rna_only   # or combined / atac_only
 
 # 1. Create a subfolder for the new dataset and copy the template
@@ -284,6 +286,9 @@ That's it. No sbatch files to create, no dependency chains to manage manually.
 
 # Combine everything
 ./submit_datasets.sh --datasets E7.5_rep1 --start-step 2 --stop-step 3 --dry-run
+
+# Use a settings file outside the repo
+./submit_datasets.sh --settings /path/to/rna_submit_settings.sh --dry-run
 ```
 
 ---
@@ -353,7 +358,7 @@ When you cancel a job, its dependent jobs also get cancelled automatically.
 │
 ├── submit_datasets.sh              # Master orchestration script (run this!)
 ├── submit_settings.template.sh     # Cluster settings template
-├── submit_settings.sh              # YOUR cluster settings (you create this)
+├── submit_settings.sh              # Optional default location for cluster settings
 │                                   # Includes CONFIGS_DIR — path to external configs
 │
 ├── datasets/                       # Empty placeholder — configs live OUTSIDE the repo
@@ -369,7 +374,7 @@ When you cancel a job, its dependent jobs also get cancelled automatically.
 └── R/                              # Analysis scripts
 ```
 
-**Your external configs directory** (set as `CONFIGS_DIR` in `submit_settings.sh`):
+**Your external configs directory** (set as `CONFIGS_DIR` in your chosen settings file):
 ```
 CONFIGS_DIR/
 ├── E7.5_rep1/
@@ -385,7 +390,7 @@ CONFIGS_DIR/
 | File | You edit it? | Purpose |
 |------|:---:|---------|
 | `submit_settings.template.sh` | No | Reference template |
-| `submit_settings.sh` | **Yes, once** | Your cluster's partition, conda env, RAM per step, and `CONFIGS_DIR` path |
+| `submit_settings.sh` | Optional default | Your cluster's partition, conda env, RAM per step, and `CONFIGS_DIR` path if you keep settings inside the repo |
 | `CONFIGS_DIR/SAMPLE/config.R` | **Yes, per dataset** | Sample name, input paths, species, output dirs — lives outside the repo |
 | `submit_datasets.sh` | No | Reads settings + configs, submits SLURM chains |
 | `slurm/run_step.sbatch` | No | Receives env vars, runs `Rscript run_pipeline.R --config X --steps N` |

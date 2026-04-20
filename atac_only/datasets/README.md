@@ -12,7 +12,9 @@ paths out of version control. This directory is intentionally empty.
 cp atac_only/submit_settings.template.sh atac_only/submit_settings.sh
 ```
 
-Edit `atac_only/submit_settings.sh` — set `CONFIGS_DIR` to a folder outside the repo:
+That repo-local `atac_only/submit_settings.sh` is the default. You can also keep the settings file elsewhere and pass it with `atac_only/submit_datasets.sh --settings /path/to/atac_submit_settings.sh`.
+
+Edit your chosen settings file — set `CONFIGS_DIR` to a folder outside the repo:
 ```bash
 CONFIGS_DIR=/path/to/your/configs/atac_only
 ```
@@ -37,6 +39,9 @@ Edit each `config.R` with dataset-specific values:
 cd atac_only/
 ./submit_datasets.sh --dry-run   # preview first
 ./submit_datasets.sh             # submit all datasets
+
+# Or use an external settings file
+./submit_datasets.sh --settings /path/to/atac_submit_settings.sh --dry-run
 ```
 
 ## Expected layout (outside repo)

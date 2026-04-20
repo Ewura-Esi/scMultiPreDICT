@@ -669,8 +669,10 @@ aggregate_results <- function(results, output_dir, gene_set_name) {
       group_by(Model, Split) %>%
       summarise(
         N_Genes = n_distinct(Gene),
-        Mean_R2 = mean(R2, na.rm = TRUE),
         Median_R2 = median(R2, na.rm = TRUE),
+        Median_RMSE = median(RMSE, na.rm = TRUE),
+        Median_Spearman = median(Spearman, na.rm = TRUE),
+        Mean_R2 = mean(R2, na.rm = TRUE),
         SD_R2 = sd(R2, na.rm = TRUE),
         Mean_RMSE = mean(RMSE, na.rm = TRUE),
         Mean_Spearman = mean(Spearman, na.rm = TRUE),
@@ -680,8 +682,13 @@ aggregate_results <- function(results, output_dir, gene_set_name) {
     write_csv(summary, file.path(output_dir, "summary_statistics.csv"))
     cat("  ✓ Saved summary statistics\n")
     
-    cat("\nPerformance Summary (Test Set):\n")
-    print(summary %>% filter(Split == "Test"), n = Inf)
+    cat("\nPerformance Summary (Test Set, median-based):\n")
+    print(
+      summary %>%
+        filter(Split == "Test") %>%
+        select(Model, Split, N_Genes, Median_R2, SD_R2, Median_RMSE, Median_Spearman),
+      n = Inf
+    )
   }
   
   statuses <- sapply(results, function(x) x$status)
@@ -836,8 +843,10 @@ generate_summary_plots <- function(all_results, output_dir) {
   summary_stats <- test_results %>%
     summarise(
       N_Genes = n(),
-      Mean_R2 = mean(R2, na.rm = TRUE),
       Median_R2 = median(R2, na.rm = TRUE),
+      Median_RMSE = median(RMSE, na.rm = TRUE),
+      Median_Spearman = median(Spearman, na.rm = TRUE),
+      Mean_R2 = mean(R2, na.rm = TRUE),
       SD_R2 = sd(R2, na.rm = TRUE),
       Min_R2 = min(R2, na.rm = TRUE),
       Max_R2 = max(R2, na.rm = TRUE),
@@ -851,8 +860,11 @@ generate_summary_plots <- function(all_results, output_dir) {
   write.csv(summary_stats, summary_file, row.names = FALSE)
   cat(sprintf("Saved summary statistics: %s\n", summary_file))
   
-  cat("\n=== DEEP NEURAL NETWORK SUMMARY (Test Set) ===\n\n")
-  print(summary_stats)
+  cat("\n=== DEEP NEURAL NETWORK SUMMARY (Test Set, median-based) ===\n\n")
+  print(summary_stats %>% select(
+    N_Genes, Median_R2, SD_R2, Min_R2, Max_R2,
+    N_Positive_R2, Pct_Positive_R2, Median_Spearman, Median_RMSE
+  ))
   
   return(list(test_results = test_results, summary_stats = summary_stats))
 }

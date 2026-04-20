@@ -151,6 +151,56 @@ n_hvg_genes <- N_HVG_GENES
 n_hvg_features <- N_HVG_FEATURES
 target_gene_file <- TARGET_GENE_FILE
 seed <- SEED_FEATURES
+model_gene_set <- if (exists("MODEL_GENE_SET")) MODEL_GENE_SET else "both"
+
+normalize_optional_path_local <- function(path_value) {
+  if (is.null(path_value) || length(path_value) == 0) {
+    return("")
+  }
+
+  path_value <- trimws(as.character(path_value[[1]]))
+  if (!nzchar(path_value)) {
+    return("")
+  }
+
+  path.expand(path_value)
+}
+
+resolve_target_gene_file_local <- function(resolved_var, user_var, auto_var, use_gene_set) {
+  if (exists(resolved_var, inherits = TRUE)) {
+    return(normalize_optional_path_local(get(resolved_var, inherits = TRUE)))
+  }
+
+  user_path <- if (exists(user_var, inherits = TRUE)) {
+    normalize_optional_path_local(get(user_var, inherits = TRUE))
+  } else {
+    ""
+  }
+  auto_path <- if (exists(auto_var, inherits = TRUE)) {
+    normalize_optional_path_local(get(auto_var, inherits = TRUE))
+  } else {
+    ""
+  }
+
+  if (nzchar(user_path)) {
+    return(user_path)
+  }
+  if (use_gene_set || (nzchar(auto_path) && file.exists(auto_path))) {
+    return(auto_path)
+  }
+
+  ""
+}
+
+use_hvg_targets <- model_gene_set %in% c("HVG", "both")
+use_random_targets <- model_gene_set %in% c("Random_genes", "both")
+
+resolved_hvg_gene_file <- resolve_target_gene_file_local(
+  "RESOLVED_HVG_GENE_FILE", "HVG_GENE_FILE", "AUTO_HVG_GENE_FILE", use_hvg_targets
+)
+resolved_random_gene_file <- resolve_target_gene_file_local(
+  "RESOLVED_RANDOM_GENE_FILE", "RANDOM_GENE_FILE", "AUTO_RANDOM_GENE_FILE", use_random_targets
+)
 
 set.seed(seed)
 
@@ -164,7 +214,10 @@ cat(sprintf("  Gene window: ±%d kb from TSS\n", gene_window_kb))
 cat(sprintf("  Min peaks per gene: %d\n", min_peaks_per_gene))
 cat(sprintf("  HVG target genes: %d\n", n_hvg_genes))
 cat(sprintf("  HVG features: %d\n", n_hvg_features))
-cat(sprintf("  Random seed: %d\n\n", seed))
+cat(sprintf("  Random seed: %d\n", seed))
+cat(sprintf("  Model gene set: %s\n", model_gene_set))
+cat(sprintf("  HVG target file: %s\n", if (nzchar(resolved_hvg_gene_file)) resolved_hvg_gene_file else "<none>"))
+cat(sprintf("  Random target file: %s\n\n", if (nzchar(resolved_random_gene_file)) resolved_random_gene_file else "<none>"))
 
 # ============================================================================
 # LOAD PREPROCESSED DATA
@@ -199,19 +252,33 @@ cat(sprintf("  Test: %d cells\n", length(smoothed_test$cells)))
 # ============================================================================
 # GET GENE ANNOTATIONS
 # ============================================================================
-cat("\n=== Extracting gene annotations ===\n\n")
+cat("
+=== Extracting gene annotations ===
 
-ensdb <- get_ensdb()
-gene_annotation <- GetGRangesFromEnsDb(ensdb = ensdb)
+")
 
-# Convert to UCSC chromosome naming
-if (SPECIES == "mouse") {
-  seqlevels(gene_annotation) <- paste0('chr', seqlevels(gene_annotation))
+gene_annotation <- tryCatch(
+  Annotation(seurat_obj[["ATAC"]]),
+  error = function(e) NULL
+)
+
+if (!is.null(gene_annotation) && length(gene_annotation) > 0) {
+  cat(sprintf("Using annotation attached to ATAC assay: %d entries
+", length(gene_annotation)))
 } else {
-  seqlevelsStyle(gene_annotation) <- "UCSC"
-}
+  ensdb <- get_ensdb()
+  gene_annotation <- GetGRangesFromEnsDb(ensdb = ensdb)
 
-cat(sprintf("Gene annotations: %d entries\n", length(gene_annotation)))
+  # Convert to UCSC chromosome naming
+  if (SPECIES == "mouse") {
+    seqlevels(gene_annotation) <- paste0("chr", seqlevels(gene_annotation))
+  } else {
+    seqlevelsStyle(gene_annotation) <- "UCSC"
+  }
+
+  cat(sprintf("Using EnsDb fallback annotation: %d entries
+", length(gene_annotation)))
+}
 
 # ============================================================================
 # FIND HIGHLY VARIABLE GENES (FROM TRAINING ONLY)
@@ -232,7 +299,7 @@ cat("Computing highly variable genes from training data...\n")
 seurat_train_subset <- FindVariableFeatures(
   seurat_train_subset,
   selection.method = "vst",
-  nfeatures = 3000,
+  nfeatures = N_VARIABLE_FEATURES,
   verbose = FALSE
 )
 
@@ -289,24 +356,28 @@ cat("\n=== Defining target gene sets ===\n\n")
 
 # Gene Set 1: Use all genes from HVG_GENE_FILE only
 hvg_genes <- NULL
-if (!is.null(HVG_GENE_FILE) && HVG_GENE_FILE != "" && file.exists(HVG_GENE_FILE)) {
-  hvg_genes <- readLines(HVG_GENE_FILE)
+if (use_hvg_targets && nzchar(resolved_hvg_gene_file) && file.exists(resolved_hvg_gene_file)) {
+  hvg_genes <- readLines(resolved_hvg_gene_file)
   hvg_genes <- hvg_genes[nchar(hvg_genes) > 0]
-  cat(sprintf("Loaded %d HVG genes from user-supplied file: %s\n", length(hvg_genes), HVG_GENE_FILE))
+  cat(sprintf("Loaded %d HVG genes from resolved file: %s\n", length(hvg_genes), resolved_hvg_gene_file))
   cat("First 10 HVG genes:", paste(head(hvg_genes, 10), collapse = ", "), "\n")
-} else if (!is.null(HVG_GENE_FILE) && HVG_GENE_FILE != "") {
-  stop(sprintf("HVG_GENE_FILE is set but file does not exist: %s", HVG_GENE_FILE))
+} else if (use_hvg_targets && nzchar(resolved_hvg_gene_file)) {
+  stop(sprintf("Resolved HVG gene file does not exist: %s", resolved_hvg_gene_file))
+} else if (use_hvg_targets) {
+  stop("No HVG target gene file available. Provide HVG_GENE_FILE or let Step 02 auto-generate it before feature extraction.")
 }
 
 # Gene Set 2: Use all genes from RANDOM_GENE_FILE only (do not fall back)
 random_genes <- NULL
-if (!is.null(RANDOM_GENE_FILE) && RANDOM_GENE_FILE != "" && file.exists(RANDOM_GENE_FILE)) {
-  random_genes <- readLines(RANDOM_GENE_FILE)
+if (use_random_targets && nzchar(resolved_random_gene_file) && file.exists(resolved_random_gene_file)) {
+  random_genes <- readLines(resolved_random_gene_file)
   random_genes <- random_genes[nchar(random_genes) > 0]
-  cat(sprintf("Loaded %d random genes from user-supplied file: %s\n", length(random_genes), RANDOM_GENE_FILE))
+  cat(sprintf("Loaded %d random genes from resolved file: %s\n", length(random_genes), resolved_random_gene_file))
   cat("First 10 random genes:", paste(head(random_genes, 10), collapse = ", "), "\n")
-} else if (!is.null(RANDOM_GENE_FILE) && RANDOM_GENE_FILE != "") {
-  stop(sprintf("RANDOM_GENE_FILE is set but file does not exist: %s", RANDOM_GENE_FILE))
+} else if (use_random_targets && nzchar(resolved_random_gene_file)) {
+  stop(sprintf("Resolved random gene file does not exist: %s", resolved_random_gene_file))
+} else if (use_random_targets) {
+  stop("No random target gene file available. Provide RANDOM_GENE_FILE or let Step 02 auto-generate it before feature extraction.")
 }
 
 # Create list of gene sets to process
@@ -321,6 +392,10 @@ if (!is.null(random_genes) && length(random_genes) > 0) {
 cat(sprintf("\nTotal gene sets to process: %d\n", length(gene_sets)))
 for (set_name in names(gene_sets)) {
   cat(sprintf("  - %s: %d genes\n", set_name, length(gene_sets[[set_name]])))
+}
+
+if (length(gene_sets) == 0) {
+  stop("No target gene sets resolved for feature extraction. Check MODEL_GENE_SET and the configured target gene files.")
 }
 
 # ============================================================================
@@ -460,7 +535,6 @@ for (set_name in names(gene_sets)) {
   peaks_per_gene <- sapply(gene_to_peaks, length)
   
   cat(sprintf("\nPeaks per gene statistics:\n"))
-  cat(sprintf("  Mean: %.1f\n", mean(peaks_per_gene)))
   cat(sprintf("  Median: %.0f\n", median(peaks_per_gene)))
   cat(sprintf("  Min: %d\n", min(peaks_per_gene)))
   cat(sprintf("  Max: %d\n", max(peaks_per_gene)))
@@ -542,13 +616,13 @@ for (set_name in names(gene_sets)) {
     n_total_per_gene <- sapply(gene_features, function(x) x$n_total_features)
     
     cat(sprintf("\nPeaks per gene:\n"))
-    cat(sprintf("  Mean: %.1f, Median: %.0f, Range: [%d, %d]\n", 
-                mean(n_peaks_per_gene), median(n_peaks_per_gene), 
+    cat(sprintf("  Median: %.0f, Range: [%d, %d]\n", 
+                median(n_peaks_per_gene), 
                 min(n_peaks_per_gene), max(n_peaks_per_gene)))
     
     cat(sprintf("\nTotal features per gene:\n"))
-    cat(sprintf("  Mean: %.1f, Median: %.0f, Range: [%d, %d]\n", 
-                mean(n_total_per_gene), median(n_total_per_gene), 
+    cat(sprintf("  Median: %.0f, Range: [%d, %d]\n", 
+                median(n_total_per_gene), 
                 min(n_total_per_gene), max(n_total_per_gene)))
     
     # Example output
@@ -742,12 +816,9 @@ for (i in seq_along(names(all_gene_features))) {
     geom_density(color = "black", linewidth = 1.2) +
     geom_vline(xintercept = median(set_data$n_total), 
                linetype = "dashed", color = colorblind_palette[6], linewidth = 1) +
-    geom_vline(xintercept = mean(set_data$n_total), 
-               linetype = "solid", color = colorblind_palette[6], linewidth = 0.8) +
     annotate("text", x = Inf, y = Inf, hjust = 1.1, vjust = 2,
-             label = sprintf("n = %d genes\nMean: %.1f\nMedian: %.0f\nMin: %d\nMax: %d", 
+             label = sprintf("n = %d genes\nMedian: %.0f\nMin: %d\nMax: %d", 
                              nrow(set_data),
-                             mean(set_data$n_total),
                              median(set_data$n_total),
                              min(set_data$n_total),
                              max(set_data$n_total)),
@@ -1033,10 +1104,10 @@ p9 <- ggplot(cor_df, aes(x = correlation)) +
                  fill = colorblind_palette[7], color = "white", alpha = 0.8) +
   geom_density(color = "black", linewidth = 1) +
   geom_vline(xintercept = 0, linetype = "dashed", color = "grey40") +
-  geom_vline(xintercept = mean(cor_df$correlation), 
+  geom_vline(xintercept = median(cor_df$correlation), 
              linetype = "solid", color = colorblind_palette[6], linewidth = 1) +
-  annotate("text", x = mean(cor_df$correlation), y = Inf, vjust = 2, hjust = -0.1,
-           label = sprintf("Mean: %.3f", mean(cor_df$correlation)),
+  annotate("text", x = median(cor_df$correlation), y = Inf, vjust = 2, hjust = -0.1,
+           label = sprintf("Median: %.3f", median(cor_df$correlation)),
            color = colorblind_palette[6], fontface = "bold", size = 4) +
   labs(
     title = "Correlation Between Peak Accessibility and Gene Expression",
@@ -1170,16 +1241,16 @@ cat("Creating Plot 13: Gene set comparison...\n")
 set_summary <- data.frame(
   gene_set = names(all_gene_features),
   n_genes = sapply(all_gene_features, length),
-  mean_peaks = sapply(all_gene_features, function(gf) mean(sapply(gf, function(x) x$n_peaks))),
-  mean_total = sapply(all_gene_features, function(gf) mean(sapply(gf, function(x) x$n_total_features)))
+  median_peaks = sapply(all_gene_features, function(gf) median(sapply(gf, function(x) x$n_peaks))),
+  median_total = sapply(all_gene_features, function(gf) median(sapply(gf, function(x) x$n_total_features)))
 )
 
 set_summary_long <- reshape2::melt(set_summary, id.vars = "gene_set",
                                     variable.name = "metric", 
                                     value.name = "value")
 set_summary_long$metric <- factor(set_summary_long$metric,
-                                   levels = c("n_genes", "mean_peaks", "mean_total"),
-                                   labels = c("Number of Genes", "Mean Peaks/Gene", "Mean Total Features"))
+                                   levels = c("n_genes", "median_peaks", "median_total"),
+                                   labels = c("Number of Genes", "Median Peaks/Gene", "Median Total Features"))
 
 p13 <- ggplot(set_summary_long, aes(x = gene_set, y = value, fill = gene_set)) +
   geom_col(alpha = 0.9, color = "black", linewidth = 0.5) +
@@ -1210,8 +1281,8 @@ cat("Creating Plot 14: Summary panel...\n")
 # Build summary for all gene sets
 set_summary_text <- paste(sapply(names(all_gene_features), function(set_name) {
   gf <- all_gene_features[[set_name]]
-  sprintf("  %s: %d genes, mean %.1f peaks/gene", 
-          set_name, length(gf), mean(sapply(gf, function(x) x$n_peaks)))
+  sprintf("  %s: %d genes, median %.0f peaks/gene", 
+          set_name, length(gf), median(sapply(gf, function(x) x$n_peaks)))
 }), collapse = "\n")
 
 summary_text <- paste0(
@@ -1228,8 +1299,8 @@ summary_text <- paste0(
   sprintf("  Validation cells: %d\n", length(smoothed_val$cells)),
   sprintf("  Test cells: %d\n\n", length(smoothed_test$cells)),
   sprintf("Primary Set (%s) Statistics:\n", main_set),
-  sprintf("  Mean peaks/gene: %.1f\n", mean(sapply(gene_features, function(x) x$n_peaks))),
-  sprintf("  Mean total features/gene: %.1f\n", mean(sapply(gene_features, function(x) x$n_total_features)))
+  sprintf("  Median peaks/gene: %.0f\n", median(sapply(gene_features, function(x) x$n_peaks))),
+  sprintf("  Median total features/gene: %.0f\n", median(sapply(gene_features, function(x) x$n_total_features)))
 )
 
 p14 <- ggplot() +

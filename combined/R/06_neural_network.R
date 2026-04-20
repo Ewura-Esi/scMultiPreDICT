@@ -570,8 +570,10 @@ aggregate_results <- function(results, output_dir, gene_set_name) {
       group_by(Model, Split) %>%
       summarise(
         N_Genes = n_distinct(Gene),
-        Mean_R2 = mean(R2, na.rm = TRUE),
         Median_R2 = median(R2, na.rm = TRUE),
+        Median_RMSE = median(RMSE, na.rm = TRUE),
+        Median_Spearman = median(Spearman, na.rm = TRUE),
+        Mean_R2 = mean(R2, na.rm = TRUE),
         SD_R2 = sd(R2, na.rm = TRUE),
         Mean_RMSE = mean(RMSE, na.rm = TRUE),
         Mean_Spearman = mean(Spearman, na.rm = TRUE),
@@ -581,8 +583,13 @@ aggregate_results <- function(results, output_dir, gene_set_name) {
     write_csv(summary, file.path(output_dir, "summary_statistics.csv"))
     cat("  ✓ Saved summary statistics\n")
     
-    cat("\nPerformance Summary (Test Set):\n")
-    print(summary %>% filter(Split == "Test"), n = Inf)
+    cat("\nPerformance Summary (Test Set, median-based):\n")
+    print(
+      summary %>%
+        filter(Split == "Test") %>%
+        select(Model, Split, N_Genes, Median_R2, SD_R2, Median_RMSE, Median_Spearman),
+      n = Inf
+    )
   }
   
   statuses <- sapply(results, function(x) x$status)
@@ -617,9 +624,35 @@ number_to_word <- function(n) {
 arch_folder <- paste0(number_to_word(NN_N_HIDDEN_LAYERS), "_hidden_layer")
 cat(sprintf("\nArchitecture: %s (%d hidden layers)\n", arch_folder, NN_N_HIDDEN_LAYERS))
 
+resolve_nn_output_dir <- function(model_dir, arch_label, feature_arm) {
+  model_dir <- path.expand(model_dir)
+  leaf <- basename(model_dir)
+  is_feature_arm <- identical(leaf, "peak_approach") || grepl("^bins_[0-9]+bp_", leaf)
+
+  if (is_feature_arm) {
+    parent_dir <- dirname(model_dir)
+    if (identical(basename(parent_dir), arch_label)) {
+      return(file.path(parent_dir, feature_arm))
+    }
+    return(file.path(parent_dir, arch_label, feature_arm))
+  }
+
+  if (identical(leaf, arch_label)) {
+    return(file.path(model_dir, feature_arm))
+  }
+
+  file.path(model_dir, arch_label, feature_arm)
+}
+
+nn_feature_arm <- if (exists("ATAC_FEATURE_APPROACH_LABEL", inherits = TRUE)) {
+  as.character(ATAC_FEATURE_APPROACH_LABEL)
+} else {
+  "peak_approach"
+}
+
 # Input and output directories
 input_dir <- path.expand(OUTPUT_FEATURES_DIR)
-output_dir <- file.path(path.expand(OUTPUT_MODELS_NN_DIR), arch_folder)
+output_dir <- resolve_nn_output_dir(OUTPUT_MODELS_NN_DIR, arch_folder, nn_feature_arm)
 
 cat(sprintf("\nInput directory: %s\n", input_dir))
 cat(sprintf("Output directory: %s\n", output_dir))

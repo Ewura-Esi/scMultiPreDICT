@@ -65,8 +65,8 @@ This pipeline takes paired scRNA-seq and scATAC-seq data (multiome) and trains m
 | Step | Script | Description |
 |------|--------|-------------|
 | 1 | `01_quality_control.R` | Cell filtering based on RNA and ATAC quality metrics |
-| 2 | `02_data_splitting.R` | Stratified splitting into training, validation, and test sets (70/20/10) |
-| 2b | `02b_select_target_genes.R` | Target gene selection (optional if using pre-computed gene lists) |
+| 2 | `02_data_splitting.R` | Stratified splitting into training, validation, and test sets (70/20/10), plus automatic target gene selection when needed |
+| 2b | `02b_select_target_genes.R` | Standalone/manual target gene selection helper (optional) |
 | 3 | `03_metacell_creation.R` | Metacell construction via k-nearest neighbor smoothing |
 | 3b | `03b_export_to_mudata.R` | Export to MuData format for Python-based autoencoder training |
 | 4 | `04_feature_extraction.R` | Extraction of gene-specific RNA and ATAC features |
@@ -185,6 +185,8 @@ cp combined/R/config_template.R ${CONFIGS_DIR}/${SAMPLE_NAME}/config.R
 #   - SAMPLE_NAME: your sample identifier
 #   - INPUT_MTX, INPUT_FEATURES, INPUT_BARCODES: paths to your 10X files
 #   - INPUT_FRAGMENTS: path to your ATAC fragments file
+#   - HVG_GENE_FILE, RANDOM_GENE_FILE:
+#       set these for reproducibility, or leave blank to auto-generate them in step 2
 #   - SPECIES: "mouse" or "human"
 #   - BASE_OUTPUT_DIR, BASE_RESULTS_DIR: where to save outputs
 #   - SLURM_JOBS_DIR: where to save generated .sbatch files
@@ -245,8 +247,7 @@ Rscript -e 'source(Sys.getenv("SCMULTIPREDICT_CONFIG")); generate_all_sbatch("/c
 JOBS_DIR="/path/to/jobs"   # same as SLURM_JOBS_DIR in your config
 
 sbatch ${JOBS_DIR}/step_01_my_sample.sbatch      # QC and Preprocessing
-sbatch ${JOBS_DIR}/step_020_my_sample.sbatch     # Data Splitting
-sbatch ${JOBS_DIR}/step_02b_my_sample.sbatch     # Select Target Genes (requires step_020)
+sbatch ${JOBS_DIR}/step_020_my_sample.sbatch     # Data Splitting (+ auto target gene selection if needed)
 sbatch ${JOBS_DIR}/step_03b_my_sample.sbatch     # Export to MuData for Python (scVI/MultiVI only)
 sbatch ${JOBS_DIR}/step_025_my_sample.sbatch     # GPU autoencoder training (scVI/MultiVI only)
 sbatch ${JOBS_DIR}/step_030_my_sample.sbatch     # Metacell Creation
@@ -359,11 +360,23 @@ For HPC clusters with SLURM, use the built-in submission scripts. Each pipeline 
 **Step 1 — Configure cluster settings (once per pipeline)**
 
 ```bash
+# Option A: keep the settings file inside the repo (simple default)
 cp combined/submit_settings.template.sh combined/submit_settings.sh
 # Repeat for rna_only/ and atac_only/ if needed
 ```
 
-Edit `submit_settings.sh` — key fields:
+You can also keep the file anywhere else and pass it at submit time:
+
+```bash
+./combined/submit_datasets.sh --settings /path/to/combined_submit_settings.sh --dry-run
+./submit_all.sh \
+  --combined-settings /path/to/combined_submit_settings.sh \
+  --rna-settings /path/to/rna_submit_settings.sh \
+  --atac-settings /path/to/atac_submit_settings.sh \
+  --dry-run
+```
+
+Edit your chosen settings file — key fields:
 ```bash
 CONFIGS_DIR="/path/to/your/configs/combined"  # external configs dir (outside repo)
 PARTITION="compute"                            # your SLURM partition
@@ -385,6 +398,10 @@ cp combined/R/config_template.R /path/to/your/configs/combined/E7.5_rep1/config.
 cd combined/
 ./submit_datasets.sh --dry-run   # preview jobs without submitting
 ./submit_datasets.sh             # submit all datasets
+
+# Or, if your settings file lives outside the repo:
+./submit_datasets.sh --settings /path/to/combined_submit_settings.sh --dry-run
+./submit_datasets.sh --settings /path/to/combined_submit_settings.sh
 ```
 
 Useful options:
@@ -399,12 +416,19 @@ Useful options:
 ```bash
 ./submit_all.sh --dry-run
 ./submit_all.sh
+
+# With external settings files:
+./submit_all.sh \
+  --combined-settings /path/to/combined_submit_settings.sh \
+  --rna-settings /path/to/rna_submit_settings.sh \
+  --atac-settings /path/to/atac_submit_settings.sh \
+  --dry-run
 ```
 
 This submits combined steps 1–6, then automatically chains RNA-only and ATAC-only steps to start after combined step 2 completes.
 
-> **Note on steps 2b and 3b:** `submit_datasets.sh` covers the main pipeline steps (1–6). Steps 2b (target gene selection) and 3b (export to MuData for Python autoencoder training) are run separately:
-> - **Step 2b** — run after step 2: `Rscript combined/R/02b_select_target_genes.R` (or supply pre-computed gene lists via `HVG_GENE_FILE` in your config)
+> **Note on steps 2b and 3b:** `submit_datasets.sh` covers the main pipeline steps (1–6). Step 2 now runs `02b_select_target_genes.R` automatically whenever a required target gene file is missing. Step 3b (export to MuData for Python autoencoder training) is still run separately:
+> - **Step 2b** — optional standalone rerun if you want to refresh only the target gene lists: `Rscript combined/R/02b_select_target_genes.R`
 > - **Step 3b** — only needed for `multivi` or `scvi_peakvi` methods: `Rscript combined/R/03b_export_to_mudata.R` then `python combined/python/train_autoencoders.py`, then resume from `--start-step 3`
 
 > **Note**: Each dataset writes outputs under its own `SAMPLE_NAME/` subdirectory, so parallel runs never overwrite each other. See `docs/MULTI_DATASET_GUIDE.md` for full details.

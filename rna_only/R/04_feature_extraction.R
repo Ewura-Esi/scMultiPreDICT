@@ -49,6 +49,12 @@ if (!file.exists(config_path)) {
 cat("Loading configuration from:", config_path, "\n")
 source(config_path)
 
+if (!exists("print_output_directories") || !is.function(print_output_directories)) {
+  print_output_directories <- function() {
+    cat("[INFO] Output directory summary not available in this config file.\n")
+  }
+}
+
 # ============================================================================
 # LOAD REQUIRED LIBRARIES
 # ============================================================================
@@ -136,7 +142,14 @@ cat("=", rep("=", 70), "\n\n", sep = "")
 cat(sprintf("Dimensionality Reduction Method: %s\n", DIM_REDUCTION_METHOD))
 cat(sprintf("Output directory: %s\n\n", OUTPUT_FEATURES_DIR))
 
-set.seed(SEED_FEATURES)
+feature_seed <- if (exists("SEED_FEATURES", inherits = TRUE)) {
+  as.integer(SEED_FEATURES)
+} else if (exists("SEED_MODEL", inherits = TRUE)) {
+  as.integer(SEED_MODEL)
+} else {
+  123L
+}
+set.seed(feature_seed)
 
 # ============================================================================
 # LOAD INPUT DATA
@@ -163,6 +176,46 @@ cat(sprintf("Test: %d cells\n", length(smoothed_test$cells)))
 # Extract training cells only (always needed for fallback HVG computation)
 train_cells_for_hvg <- colnames(seurat_obj)[seurat_obj$data_split == "train"]
 seurat_train_subset <- seurat_obj[, train_cells_for_hvg]
+model_gene_set <- if (exists("MODEL_GENE_SET")) MODEL_GENE_SET else "both"
+
+normalize_optional_path_local <- function(path_value) {
+  if (is.null(path_value) || length(path_value) == 0) {
+    return("")
+  }
+
+  path_value <- trimws(as.character(path_value[[1]]))
+  if (!nzchar(path_value)) {
+    return("")
+  }
+
+  path.expand(path_value)
+}
+
+resolve_target_gene_file_local <- function(resolved_var, user_var, auto_var, use_gene_set) {
+  if (exists(resolved_var, inherits = TRUE)) {
+    return(normalize_optional_path_local(get(resolved_var, inherits = TRUE)))
+  }
+
+  user_path <- if (exists(user_var, inherits = TRUE)) {
+    normalize_optional_path_local(get(user_var, inherits = TRUE))
+  } else {
+    ""
+  }
+  auto_path <- if (exists(auto_var, inherits = TRUE)) {
+    normalize_optional_path_local(get(auto_var, inherits = TRUE))
+  } else {
+    ""
+  }
+
+  if (nzchar(user_path)) {
+    return(user_path)
+  }
+  if (use_gene_set || (nzchar(auto_path) && file.exists(auto_path))) {
+    return(auto_path)
+  }
+
+  ""
+}
 
 cat(sprintf("Using %d training cells (excluding %d val + %d test cells)\n",
             length(train_cells_for_hvg),
@@ -176,11 +229,21 @@ random_genes <- NULL
 
 # Interpret user-provided lists as TARGET gene lists. Predictor features (top HVGs)
 # are computed from TRAINING data (no leakage) using FindVariableFeatures.
-hvg_present <- exists("HVG_GENE_FILE") && !is.null(HVG_GENE_FILE) && HVG_GENE_FILE != "" && file.exists(path.expand(HVG_GENE_FILE))
-rand_present <- exists("RANDOM_GENE_FILE") && !is.null(RANDOM_GENE_FILE) && RANDOM_GENE_FILE != "" && file.exists(path.expand(RANDOM_GENE_FILE))
+use_hvg_targets <- model_gene_set %in% c("HVG", "both")
+use_random_targets <- model_gene_set %in% c("Random_genes", "both")
+
+resolved_hvg_gene_file <- resolve_target_gene_file_local(
+  "RESOLVED_HVG_GENE_FILE", "HVG_GENE_FILE", "AUTO_HVG_GENE_FILE", use_hvg_targets
+)
+resolved_random_gene_file <- resolve_target_gene_file_local(
+  "RESOLVED_RANDOM_GENE_FILE", "RANDOM_GENE_FILE", "AUTO_RANDOM_GENE_FILE", use_random_targets
+)
+
+hvg_present <- use_hvg_targets && nzchar(resolved_hvg_gene_file) && file.exists(resolved_hvg_gene_file)
+rand_present <- use_random_targets && nzchar(resolved_random_gene_file) && file.exists(resolved_random_gene_file)
 
 if (!hvg_present && !rand_present) {
-  stop("No target gene list provided. Please set HVG_GENE_FILE and/or RANDOM_GENE_FILE in config.R (these are treated as TARGET gene lists).")
+  stop("No target gene list resolved. Provide HVG_GENE_FILE and/or RANDOM_GENE_FILE, or point INPUT_TARGET_GENES_DIR to combined pipeline outputs that contain the generated target-gene files.")
 }
 
 # Compute top HVG features from training Seurat subset (training-only, avoids leakage)
@@ -189,7 +252,7 @@ cat("Computing top HVG features from training data (no leakage)...\n")
 seurat_train_subset <- FindVariableFeatures(
   seurat_train_subset,
   selection.method = "vst",
-  nfeatures = N_HVG_FEATURES,
+  nfeatures = N_VARIABLE_FEATURES,
   verbose = FALSE
 )
 all_hvgs <- VariableFeatures(seurat_train_subset)
@@ -198,16 +261,20 @@ cat(sprintf("✓ Computed %d top HVG predictor features from training data\n", l
 
 # Load target gene lists (user-supplied)
 if (hvg_present) {
-  tgt <- readLines(path.expand(HVG_GENE_FILE))
+  tgt <- readLines(resolved_hvg_gene_file)
   tgt <- tgt[nchar(tgt) > 0]
   hvg_genes <- unique(tgt)
-  cat(sprintf("Loaded %d target genes from HVG_GENE_FILE (treated as targets): %s\n", length(hvg_genes), basename(HVG_GENE_FILE)))
+  cat(sprintf("Loaded %d target genes from resolved HVG file (treated as targets): %s\n", length(hvg_genes), basename(resolved_hvg_gene_file)))
+} else if (use_hvg_targets && nzchar(resolved_hvg_gene_file)) {
+  stop(sprintf("Resolved HVG gene file does not exist: %s", resolved_hvg_gene_file))
 }
 
 if (rand_present) {
-  random_genes <- readLines(path.expand(RANDOM_GENE_FILE))
+  random_genes <- readLines(resolved_random_gene_file)
   random_genes <- unique(random_genes[nchar(random_genes) > 0])
-  cat(sprintf("Loaded %d target genes from RANDOM_GENE_FILE: %s\n", length(random_genes), basename(RANDOM_GENE_FILE)))
+  cat(sprintf("Loaded %d target genes from resolved random file: %s\n", length(random_genes), basename(resolved_random_gene_file)))
+} else if (use_random_targets && nzchar(resolved_random_gene_file)) {
+  stop(sprintf("Resolved random gene file does not exist: %s", resolved_random_gene_file))
 }
 
 # Create list of gene sets to process (these are TARGET sets)
@@ -364,7 +431,7 @@ for (set_name in names(gene_sets)) {
     n_hvg_features_vec <- sapply(gene_features, function(x) x$n_hvg_features)
     
     cat(sprintf("\nHVG features per gene:\n"))
-    cat(sprintf("  Mean: %.1f\n", mean(n_hvg_features_vec)))
+    cat(sprintf("  Median: %.0f\n", median(n_hvg_features_vec)))
     cat(sprintf("  Range: [%d, %d]\n", min(n_hvg_features_vec), max(n_hvg_features_vec)))
     
     # Example
@@ -408,7 +475,7 @@ for (set_name in names(gene_sets)) {
     feature_type = "RNA_only",
     n_hvg_features = N_HVG_FEATURES,
     n_genes_extracted = length(gene_features),
-    seed = SEED_FEATURES,
+    seed = feature_seed,
     extraction_date = Sys.time(),
     dim_reduction_method = DIM_REDUCTION_METHOD
   )
@@ -591,7 +658,7 @@ cat("\nKey parameters:\n")
 cat(sprintf("  - Feature type: RNA expression only (HVGs)\n"))
 cat(sprintf("  - Top HVG features: %d\n", N_HVG_FEATURES))
 cat(sprintf("  - Dimensionality reduction: %s\n", DIMRED_METHOD_SUFFIX))
-cat(sprintf("  - Random seed: %d\n", SEED_FEATURES))
+cat(sprintf("  - Random seed: %d\n", feature_seed))
 cat(sprintf("  - Total train cells: %d\n", length(smoothed_train$cells)))
 cat(sprintf("  - Total validation cells: %d\n", length(smoothed_val$cells)))
 cat(sprintf("  - Total test cells: %d\n", length(smoothed_test$cells)))

@@ -15,15 +15,16 @@
 # and re-run — the output folders rename themselves automatically.
 #
 # DO NOT edit this template directly - keep it as a reference.
+# Look for comments containing "EDIT THIS" when filling in your dataset.
 # ============================================================================
 
 # ============================================================================
 # SECTION 1: SAMPLE IDENTIFICATION
 # ============================================================================
-# Sample name - used for file naming and output organization
-SAMPLE_NAME <- "E7.5_rep2"  # e.g., "E7.5_rep1", "T_Cells", "PBMC_10k"
+# EDIT THIS: Sample name used for file naming and output organization
+SAMPLE_NAME <- "YOUR_SAMPLE_NAME"  # e.g., "E7.5_rep1", "T_Cells", "PBMC_10k"
 
-# Project name (optional, for documentation)
+# EDIT THIS: Project name (optional, for documentation)
 PROJECT_NAME <- "YOUR_PROJECT_NAME"
 
 # ============================================================================
@@ -32,22 +33,22 @@ PROJECT_NAME <- "YOUR_PROJECT_NAME"
 # Paths to the raw data files (10X Genomics format)
 # Use absolute paths or paths relative to your home directory (~/)
 
-# RNA data paths (Matrix Market format)
-INPUT_MTX <- "matrix.mtx.gz"
-INPUT_FEATURES <- "features.tsv.gz"
-INPUT_BARCODES <- "barcodes.tsv.gz"
+# EDIT THIS: RNA data paths (Matrix Market format)
+INPUT_MTX <- "/path/to/matrix.mtx.gz"
+INPUT_FEATURES <- "/path/to/features.tsv.gz"
+INPUT_BARCODES <- "/path/to/barcodes.tsv.gz"
 
-# ATAC fragments file (must be sorted and indexed)
-INPUT_FRAGMENTS <- "E7.5_rep2_fragments.sorted.tsv.gz"
+# EDIT THIS: ATAC fragments file (must be sorted and indexed)
+INPUT_FRAGMENTS <- "/path/to/fragments.tsv.gz"
 
 # ============================================================================
 # SECTION 3: OUTPUT DIRECTORIES
 # ============================================================================
-# Path to the cloned scMultiPreDICT repository — required for SLURM job generation
-REPO_DIR <- "~/path/to/scMultiPreDICT"   # e.g., "~/projects/scMultiPreDICT"
+# EDIT THIS: Path to the cloned scMultiPreDICT repository
+REPO_DIR <- "/path/to/scMultiPreDICT"
 
-# Base output directory - all outputs will be organized under this
-BASE_OUTPUT_DIR <- "~/Trial/data/processed/"
+# EDIT THIS: Base output directory for intermediate files
+BASE_OUTPUT_DIR <- "/path/to/processed_outputs/"
 
 # ============================================================================
 # SECTION 3a: DIMENSIONALITY REDUCTION METHOD
@@ -87,8 +88,8 @@ OUTPUT_FEATURES_DIR <- file.path(BASE_OUTPUT_DIR, "features_extracted", SAMPLE_N
 # ============================================================================
 # SECTION 4: SPECIES/GENOME CONFIGURATION
 # ============================================================================
-# Supported options: "mouse" or "human"
-SPECIES <- "mouse"  # Change to "human" for human data
+# EDIT THIS: Supported options are "mouse" or "human"
+SPECIES <- "mouse"
 
 # Species-specific settings (auto-configured)
 if (SPECIES == "mouse") {
@@ -167,9 +168,10 @@ SEED_METACELL <- 2025
 #   E7.5_rep2: "data/target_genes/E7.5_rep2/target_genes_hvg_100.txt"
 #   T_Cells:   "data/target_genes/T_Cells/target_genes_hvg_100.txt"
 #
-# Set to empty string "" to use auto-selection (Option 2)
-HVG_GENE_FILE <- "data/target_genes/E7.5_rep2/target_genes_hvg_100.txt"
-RANDOM_GENE_FILE <- "data/target_genes/E7.5_rep2/target_genes_random_100.txt"
+# Set to empty string "" to auto-generate the missing list(s) during Step 02.
+# For exact reproducibility, point these to pre-defined files instead.
+HVG_GENE_FILE <- ""
+RANDOM_GENE_FILE <- ""
 
 # ---- OPTION 2: Auto-selection Parameters (for NEW datasets) ----
 N_HVG_GENES <- 100               # Number of HVGs to select as prediction targets
@@ -186,9 +188,18 @@ SEED_TARGET_GENES <- 2025        # Random seed for target gene selection
 HVG_WINDOW_KB           <- 25    # TSS window for ATAC peak check (kb)
 HVG_PEAK_QUANTILE_CUTOFF <- "q5" # ATAC peak variability cutoff for FindTopFeatures()
 
-# Path for auto-generated target gene list (created by Step 02b)
-TARGET_GENE_FILE <- file.path(OUTPUT_TARGET_GENES_DIR, 
-                               sprintf("target_genes_random_%d.txt", N_RANDOM_TARGET_GENES))
+# Auto-generated target gene list paths (created by Step 02b when needed)
+AUTO_HVG_GENE_FILE <- file.path(
+  OUTPUT_TARGET_GENES_DIR,
+  sprintf("target_genes_hvg_%d.txt", N_HVG_GENES)
+)
+AUTO_RANDOM_GENE_FILE <- file.path(
+  OUTPUT_TARGET_GENES_DIR,
+  sprintf("target_genes_random_%d.txt", N_RANDOM_TARGET_GENES)
+)
+
+# Backward-compatible alias retained for scripts that still reference it directly.
+TARGET_GENE_FILE <- AUTO_RANDOM_GENE_FILE
 
 SEED_FEATURES <- 123        # Random seed for target gene selection
 # ============================================================================
@@ -217,11 +228,72 @@ N_HVG_FEATURES <- 1000  # Number of top HVGs to use as expression features
 # Which gene sets to train models on
 MODEL_GENE_SET <- "both"         # Options: "HVG", "Random_genes", "both"
 
+# Resolve target gene inputs once so every downstream step uses the same logic:
+# - explicit user-provided paths take priority
+# - missing paths fall back to auto-generated files in OUTPUT_TARGET_GENES_DIR
+# - Step 02 runs 02b automatically only when a required list is missing
+normalize_optional_path <- function(path_value) {
+  if (is.null(path_value) || length(path_value) == 0) {
+    return("")
+  }
+
+  path_value <- trimws(as.character(path_value[[1]]))
+  if (!nzchar(path_value)) {
+    return("")
+  }
+
+  path.expand(path_value)
+}
+
+target_gene_set_requested <- function(set_name, model_gene_set = MODEL_GENE_SET) {
+  model_gene_set %in% c("both", set_name)
+}
+
+resolve_target_gene_file <- function(user_path, auto_path, use_gene_set = TRUE) {
+  user_path <- normalize_optional_path(user_path)
+  auto_path <- normalize_optional_path(auto_path)
+
+  if (nzchar(user_path)) {
+    return(user_path)
+  }
+
+  if (use_gene_set || (nzchar(auto_path) && file.exists(auto_path))) {
+    return(auto_path)
+  }
+
+  ""
+}
+
+USE_HVG_TARGETS <- target_gene_set_requested("HVG")
+USE_RANDOM_TARGETS <- target_gene_set_requested("Random_genes")
+
+HVG_GENE_FILE_USER <- normalize_optional_path(HVG_GENE_FILE)
+RANDOM_GENE_FILE_USER <- normalize_optional_path(RANDOM_GENE_FILE)
+AUTO_HVG_GENE_FILE <- normalize_optional_path(AUTO_HVG_GENE_FILE)
+AUTO_RANDOM_GENE_FILE <- normalize_optional_path(AUTO_RANDOM_GENE_FILE)
+
+RESOLVED_HVG_GENE_FILE <- resolve_target_gene_file(
+  HVG_GENE_FILE_USER,
+  AUTO_HVG_GENE_FILE,
+  use_gene_set = USE_HVG_TARGETS
+)
+RESOLVED_RANDOM_GENE_FILE <- resolve_target_gene_file(
+  RANDOM_GENE_FILE_USER,
+  AUTO_RANDOM_GENE_FILE,
+  use_gene_set = USE_RANDOM_TARGETS
+)
+
+RUN_TARGET_GENE_SELECTION <- (USE_HVG_TARGETS && !nzchar(HVG_GENE_FILE_USER)) ||
+  (USE_RANDOM_TARGETS && !nzchar(RANDOM_GENE_FILE_USER))
+
 # Random seed for model training
 SEED_MODEL <- 123
 
 # --- Random Forest ---
 RF_N_TREES <- 500
+SAVE_TRAINED_MODELS <- TRUE  # Set FALSE to skip saving the validation-best fitted model object
+LINEAR_MODEL_PARAM_DIR <- paste0("rf", RF_N_TREES, "_seed", SEED_MODEL)
+ATAC_FEATURE_APPROACH_LABEL <- "peak_approach"
 
 # --- Deep Learning (Step 06) ---
 NN_HIDDEN_UNITS <- 256           # Units in first hidden layer
@@ -238,32 +310,38 @@ NN_GRID_UNITS <- c(256)
 NN_GRID_DROPOUT <- c(0, 0.1)
 NN_GRID_BATCH <- c(256, 512)
 
-# Conda environment for TensorFlow/Keras
-CONDA_ENV_NAME <- "r-bioc-43"  # Change to your environment name
+# EDIT THIS: Conda environment used by reticulate for TensorFlow/Keras
+CONDA_ENV_NAME <- "your_r_tensorflow_env"
 
 # ============================================================================
 # SECTION 12: COMPUTATIONAL RESOURCES
 # ============================================================================
 N_CORES <- 4                     # Default cores for local runs
 MAX_CORES_TRAINING <- 32         # Maximum cores for model training
+
+# Batch processing for gene-level parallelization (Step 05)
+GENES_PER_BATCH <- 20            # Number of genes to process per batch (prevents resource overload)
+RF_NUM_THREADS <- 1              # Threads per Random Forest model (1 = single-threaded, safer for gene-level parallelism)
+
 USE_DISK_BACKED <- FALSE         # Use disk-backed matrices for large datasets
 
-# Conda environment names
-CONDA_ENV_R <- "r-bioc-43"      # R/Bioconductor environment
-CONDA_ENV_PYTHON <- "python_env" # Python environment
+# EDIT THIS: Conda environment names
+CONDA_ENV_R <- "your_r_bioc_env"
+CONDA_ENV_PYTHON <- "your_python_autoencoder_env"
 
-# SLURM settings
-SLURM_PARTITION <- "compute"
-SLURM_LOG_DIR  <- "~/logs"        # where job logs (.log / .err) are written
-SLURM_JOBS_DIR <- "~/slurm_jobs"  # where generated .sbatch files are saved
+# EDIT THIS: SLURM settings
+SLURM_PARTITION <- "your_slurm_partition"
+SLURM_LOG_DIR  <- "/path/to/slurm_logs"
+SLURM_JOBS_DIR <- "/path/to/generated_sbatch"
 
 # ============================================================================
 # SECTION 13: RESULTS OUTPUT DIRECTORIES
 # ============================================================================
-BASE_RESULTS_DIR <- "~/scMultiPreDICT_output/results/"
+# EDIT THIS: Base directory for final results
+BASE_RESULTS_DIR <- "/path/to/results/"
 
 # Model output directories
-OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
+OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED", SAMPLE_NAME, DIMRED_METHOD_SUFFIX, LINEAR_MODEL_PARAM_DIR, ATAC_FEATURE_APPROACH_LABEL)
 
 NN_ARCH_LABEL <- switch(
   as.character(NN_N_HIDDEN_LAYERS),
@@ -273,7 +351,7 @@ NN_ARCH_LABEL <- switch(
   paste0(NN_N_HIDDEN_LAYERS, "_hidden_layer")
 )
 
-OUTPUT_MODELS_NN_DIR <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS", SAMPLE_NAME, DIMRED_METHOD_SUFFIX, NN_ARCH_LABEL)
+OUTPUT_MODELS_NN_DIR <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS", SAMPLE_NAME, DIMRED_METHOD_SUFFIX, NN_ARCH_LABEL, ATAC_FEATURE_APPROACH_LABEL)
 OUTPUT_SHAP_DIR <- file.path(BASE_RESULTS_DIR, "shap_analysis", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
 OUTPUT_FIGURES_DIR <- file.path(BASE_RESULTS_DIR, "figures", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
 
@@ -397,6 +475,12 @@ print_config <- function() {
   cat("Metacell Parameters:\n")
   cat("  PCA/LSI dims:", PCA_DIMS, "\n")
   cat("  k-NN neighbors:", K_NEIGHBORS, "\n\n")
+
+  cat("Target Gene Inputs:\n")
+  cat("  Model gene set:", MODEL_GENE_SET, "\n")
+  cat("  HVG targets:", if (nzchar(HVG_GENE_FILE_USER)) "provided" else "auto if missing", "\n")
+  cat("  Random targets:", if (nzchar(RANDOM_GENE_FILE_USER)) "provided" else "auto if missing", "\n")
+  cat("  Run Step 02b automatically:", RUN_TARGET_GENE_SELECTION, "\n\n")
 }
 
 #' Validate configuration
@@ -425,6 +509,13 @@ validate_config <- function() {
   }
   if (!file.exists(path.expand(INPUT_FRAGMENTS))) {
     errors <- c(errors, paste("INPUT_FRAGMENTS not found:", INPUT_FRAGMENTS))
+  }
+
+  if (nzchar(HVG_GENE_FILE_USER) && !file.exists(HVG_GENE_FILE_USER)) {
+    errors <- c(errors, paste("HVG_GENE_FILE not found:", HVG_GENE_FILE_USER))
+  }
+  if (nzchar(RANDOM_GENE_FILE_USER) && !file.exists(RANDOM_GENE_FILE_USER)) {
+    errors <- c(errors, paste("RANDOM_GENE_FILE not found:", RANDOM_GENE_FILE_USER))
   }
   
   if (length(errors) > 0) {
@@ -597,9 +688,6 @@ generate_all_sbatch <- function(output_dir = NULL) {
   # Step 01: QC and Preprocessing
   generate_sbatch("step_01", "01_quality_control.R", output_dir)
   
-  # Step 02b: Select Target Genes
-  generate_sbatch("step_02b", "02b_select_target_genes.R", output_dir)
-  
   # Step 020: Data Splitting
   generate_sbatch("step_020", "02_data_splitting.R", output_dir)
   
@@ -638,8 +726,7 @@ generate_all_sbatch <- function(output_dir = NULL) {
   cat("\n=== Pipeline Submission Order ===\n")
   cat("# Submit in order, waiting for each to complete:\n")
   cat(sprintf("sbatch step_01_%s.sbatch      # QC and Preprocessing\n", SAMPLE_NAME))
-  cat(sprintf("sbatch step_02b_%s.sbatch     # Select Target Genes\n", SAMPLE_NAME))
-  cat(sprintf("sbatch step_020_%s.sbatch     # Data Splitting\n", SAMPLE_NAME))
+  cat(sprintf("sbatch step_020_%s.sbatch     # Data Splitting (+ auto target gene selection if needed)\n", SAMPLE_NAME))
   cat(sprintf("sbatch step_03b_%s.sbatch     # Export to MuData for Python\n", SAMPLE_NAME))
   cat(sprintf("sbatch step_025_%s.sbatch     # Optional: GPU autoencoder training\n", SAMPLE_NAME))
   cat(sprintf("sbatch step_030_%s.sbatch     # Metacell Creation\n", SAMPLE_NAME))
@@ -660,7 +747,7 @@ generate_all_sbatch <- function(output_dir = NULL) {
 # Resulting structure:
 #   metacells/{SAMPLE}/{METHOD}/k{K}/
 #   features_extracted/{SAMPLE}/{METHOD}/k{K}/w{W}kb_hvg{H}/
-#   models/.../{SAMPLE}/{METHOD}/k{K}/w{W}kb_hvg{H}/
+#   models/.../{SAMPLE}/{METHOD}/k{K}/w{W}kb_hvg{H}/rf{TREES}_seed{SEED}/{ATAC_FEATURE_APPROACH}/
 #
 # Steps 1-2 outputs (seurat_obj/, splits/) are NOT re-derived here — they are
 # always shared across runs of the same dataset regardless of parameters.
@@ -676,10 +763,12 @@ OUTPUT_FEATURES_DIR      <- file.path(BASE_OUTPUT_DIR,  "features_extracted",
                               SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
 
 OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED",
-                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR,
+                              FEATURE_PARAM_DIR, LINEAR_MODEL_PARAM_DIR, ATAC_FEATURE_APPROACH_LABEL)
 
 OUTPUT_MODELS_NN_DIR     <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS",
-                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR, NN_ARCH_LABEL)
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR,
+                              FEATURE_PARAM_DIR, NN_ARCH_LABEL, ATAC_FEATURE_APPROACH_LABEL)
 
 OUTPUT_SHAP_DIR          <- file.path(BASE_RESULTS_DIR, "shap_analysis",
                               SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
