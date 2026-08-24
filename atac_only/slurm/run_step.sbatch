@@ -6,7 +6,7 @@
 # Do NOT submit this directly - use submit_datasets.sh instead.
 #
 # Required environment variables (set via sbatch --export):
-#   CONFIG_PATH    - Absolute path to the dataset's .config.R file
+#   CONFIG_PATH    - Absolute path to the dataset's config.R file
 #   STEP_NUM       - Pipeline step number to run (1-4)
 #   PIPELINE_DIR   - Absolute path to the atac_only/ directory
 #   CONDA_ENV_NAME - Conda environment name for R
@@ -72,6 +72,7 @@ echo ""
 echo "Running: Rscript run_pipeline.R --config \"$CONFIG_PATH\" --steps $STEP_NUM"
 echo ""
 
+export SCMULTIPREDICT_CONFIG="$CONFIG_PATH"
 Rscript run_pipeline.R --config "$CONFIG_PATH" --steps "$STEP_NUM"
 
 EXIT_CODE=$?

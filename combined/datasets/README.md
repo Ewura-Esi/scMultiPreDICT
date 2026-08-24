@@ -1,49 +1,77 @@
-# Combined (RNA+ATAC) Pipeline - Dataset Configuration Directory
+# Combined (RNA+ATAC) Pipeline - Dataset Configuration
 
-This directory holds **per-dataset configuration files** for multi-dataset runs.
+Per-dataset config files live **outside this repository** to keep user-specific
+paths out of version control. This directory is intentionally empty.
 
 ## Quick Start
 
+### 1. Configure cluster settings (once)
+
 ```bash
-# 1. Create a config for each dataset (copy the template)
-cp ../R/config_template.R E7.5_rep1.config.R
-cp ../R/config_template.R E7.5_rep2.config.R
-cp ../R/config_template.R T_Cells.config.R
-
-# 2. Edit each .config.R with dataset-specific paths and parameters
-#    Key fields to change per dataset:
-#      - SAMPLE_NAME
-#      - INPUT_MTX, INPUT_FEATURES, INPUT_BARCODES, INPUT_FRAGMENTS
-#      - BASE_OUTPUT_DIR
-#      - SPECIES ("mouse" or "human")
-#      - DIM_REDUCTION_METHOD
-#      - HVG_GENE_FILE / RANDOM_GENE_FILE (or leave empty for auto-selection)
-
-# 3. Configure cluster settings
-cd ..
-cp submit_settings.template.sh submit_settings.sh
-# Edit submit_settings.sh with your partition, conda env, etc.
-
-# 4. Submit all datasets
-./submit_datasets.sh              # all datasets
-./submit_datasets.sh --dry-run    # preview first
+# Run from the repo root:
+cp combined/submit_settings.template.sh combined/submit_settings.sh
 ```
 
-## File Naming Convention
+That repo-local `combined/submit_settings.sh` is the default. You can also keep the settings file elsewhere and pass it with `combined/submit_datasets.sh --settings /path/to/combined_submit_settings.sh`.
 
-Each config file must be named: `<DATASET_NAME>.config.R`
+Edit your chosen settings file — set `CONFIGS_DIR` to a folder outside the repo:
+```bash
+CONFIGS_DIR=/path/to/your/configs/combined
+```
 
-The dataset name (filename without `.config.R`) is used for:
-- SLURM job names (e.g., `qc_preprocess_E7.5_rep1`)
-- Log directory names
-- Display in submission output
+### 2. Create one config per dataset
+
+```bash
+mkdir -p /path/to/your/configs/combined/E7.5_rep1
+cp combined/R/config_template.R /path/to/your/configs/combined/E7.5_rep1/config.R
+
+mkdir -p /path/to/your/configs/combined/T_Cells
+cp combined/R/config_template.R /path/to/your/configs/combined/T_Cells/config.R
+```
+
+Edit each `config.R` with dataset-specific values:
+- `SAMPLE_NAME`
+- `INPUT_MTX`, `INPUT_FEATURES`, `INPUT_BARCODES`, `INPUT_FRAGMENTS`
+- `BASE_OUTPUT_DIR`, `BASE_RESULTS_DIR`
+- `SPECIES` — `"mouse"` or `"human"`
+- `DIM_REDUCTION_METHOD`
+- `HVG_GENE_FILE` / `RANDOM_GENE_FILE`
+
+Target gene behavior:
+- Set `HVG_GENE_FILE` / `RANDOM_GENE_FILE` to pre-defined files when reproducing a published analysis.
+- Leave either path blank to have combined step 2 run `02b_select_target_genes.R` automatically and use the generated file(s).
+
+### 3. Submit
+
+```bash
+cd combined/
+./submit_datasets.sh --dry-run   # preview first
+./submit_datasets.sh             # submit all datasets
+
+# Or use an external settings file
+./submit_datasets.sh --settings /path/to/combined_submit_settings.sh --dry-run
+```
+
+## Expected layout (outside repo)
+
+```
+CONFIGS_DIR/
+├── E7.5_rep1/
+│   └── config.R
+├── E7.5_rep2/
+│   └── config.R
+└── T_Cells/
+    └── config.R
+```
+
+The dataset name (subdirectory name) is used for SLURM job names and log directories.
 
 ## Pipeline Steps (serial per dataset)
 
 | Step | Name | Description |
 |------|------|-------------|
 | 1 | Quality Control | Cell/gene filtering on RNA + ATAC metrics |
-| 2 | Data Splitting | Stratified train/val/test + target gene selection |
+| 2 | Data Splitting | Stratified train/val/test + automatic target gene selection when needed |
 | 3 | Metacell Creation | kNN smoothing (PCA+LSI, WNN, MultiVI, or scVI+PeakVI) |
 | 4 | Feature Extraction | Gene-specific feature matrix (peaks + expression) |
 | 5 | Linear Models | Ridge, Lasso, Elastic Net, Random Forest |
@@ -51,30 +79,9 @@ The dataset name (filename without `.config.R`) is used for:
 
 ## Python Autoencoder Steps (multivi / scvi_peakvi only)
 
-If your `DIM_REDUCTION_METHOD` is `multivi` or `scvi_peakvi`, you need
-additional Python preprocessing between steps 2 and 3:
+If `DIM_REDUCTION_METHOD` is `multivi` or `scvi_peakvi`, run these manually
+before Step 3:
+1. `Rscript combined/R/03b_export_to_mudata.R`
+2. `python combined/python/train_autoencoders.py`
 
-1. Export Seurat to MuData format (03b_export_to_mudata.R)
-2. Train autoencoders (python/train_autoencoders.py)
-
-These optional steps are NOT included in the main submit_datasets.sh chain.
-Run them separately before starting step 3, or use `--start-step 3` after
-completing these manually.
-
-## Example: Different Species Datasets
-
-`E7.5_rep1.config.R` (mouse):
-```r
-SAMPLE_NAME <- "E7.5_rep1"
-SPECIES <- "mouse"
-INPUT_MTX <- "/data/E7.5_rep1/matrix.mtx.gz"
-INPUT_FRAGMENTS <- "/data/E7.5_rep1/fragments.tsv.gz"
-```
-
-`T_Cells.config.R` (human):
-```r
-SAMPLE_NAME <- "T_Cells"
-SPECIES <- "human"
-INPUT_MTX <- "/data/T_Cells/matrix.mtx.gz"
-INPUT_FRAGMENTS <- "/data/T_Cells/fragments.tsv.gz"
-```
+Then resume from step 3: `./submit_datasets.sh --start-step 3`

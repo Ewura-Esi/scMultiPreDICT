@@ -41,6 +41,7 @@ cran_packages <- c(
   "viridis",
   "scales",
   "ggrepel",
+  "Cairo",
   "RColorBrewer",
   "cowplot",
   "reshape2",
@@ -54,6 +55,7 @@ cran_packages <- c(
   "glmnet",
   "ranger",
   "caret",
+  "xgboost",
   
   # Utilities
   "RANN",

@@ -21,6 +21,7 @@ r-signac==1.14.0
 r-glmnet==4.1.10        # Elastic Net/LASSO
 r-ranger==0.17.0        # Random Forest
 r-caret==6.0.94         # Model training framework
+r-xgboost               # Gradient-boosted tree models
 
 # ============================================================================
 # Deep Learning (Python integration)
@@ -73,6 +74,8 @@ bioconductor-limma==3.58.1
 bioconductor-scran==1.30.0
 bioconductor-scater==1.30.1
 bioconductor-scuttle==1.12.0
+bioconductor-biocneighbors==1.20.0
+bioconductor-biocsingular==1.18.0
 
 # HDF5 support
 bioconductor-rhdf5==2.46.1

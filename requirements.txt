@@ -1,4 +1,4 @@
- # ============================================================================
+# ============================================================================
 # scMultiPreDICT Python Dependencies
 # ============================================================================
 #
@@ -8,9 +8,10 @@
 #    - Used by: 06_neural_network.R scripts
 #    - Key packages: tensorflow, keras
 #
-# 2. Python Environment (with PyTorch) - for scvi-tools autoencoders
-#    - Used by: python/train_autoencoders.py, metacell creation scripts
-#    - Key packages: scvi-tools, torch, scanpy
+# 2. Python Environment (with PyTorch) - for autoencoders and native models
+#    - Used by: python/train_autoencoders.py, resnet_model.py,
+#      transformer_model.py, and metacell creation scripts
+#    - Key packages: scvi-tools, torch, scanpy, numpy, pandas, scipy
 #
 # ============================================================================
 # ENVIRONMENT 1: R + TensorFlow (for neural network training)

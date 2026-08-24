@@ -1,5 +1,5 @@
 # ============================================================================
-# Step_01: Data Preprocessing and Quality Control (Automated)
+# Step_031: Data Preprocessing and Quality Control (Automated)
 # ============================================================================
 # This script processes a single multiome dataset (RNA + ATAC) and applies
 # quality control filters. It reads configuration from config.R.
@@ -8,32 +8,42 @@
 # Output: Filtered Seurat object with RNA and ATAC assays
 #
 # Usage:
-#   1. Edit config.R with your dataset parameters
-#   2. Run: Rscript 01_quality_control.R
+#   export SCMULTIPREDICT_CONFIG=/path/to/your/config.R
+#   Rscript 01_quality_control.R
 # ============================================================================
 
-# Source configuration (skip if already loaded by run_pipeline.R)
-if (!exists("CONFIG_LOADED")) {
-  get_script_dir <- function() {
-    args <- commandArgs(trailingOnly = FALSE)
-    file_arg <- grep("^--file=", args, value = TRUE)
-    if (length(file_arg) > 0) {
-      return(dirname(normalizePath(sub("^--file=", "", file_arg))))
-    }
-    return(".")
+# Get the directory of this script to source config.R
+# Use commandArgs() which works reliably with Rscript
+get_script_dir <- function() {
+  args <- commandArgs(trailingOnly = FALSE)
+  file_arg <- grep("^--file=", args, value = TRUE)
+  if (length(file_arg) > 0) {
+    return(dirname(normalizePath(sub("^--file=", "", file_arg))))
   }
-  script_dir <- get_script_dir()
-  
-  config_path <- file.path(script_dir, "config.R")
-  if (!file.exists(config_path)) {
-    config_path <- "config.R"
-  }
-  if (!file.exists(config_path)) {
-    stop("config.R not found! Please copy config_template.R to config.R and edit with your settings.")
-  }
-  cat("Loading configuration from:", config_path, "\n")
-  source(config_path)
+  # Fallback for interactive use or source()
+  return(".")
 }
+script_dir <- get_script_dir()
+
+# Source configuration file
+# Priority: 1) SCMULTIPREDICT_CONFIG env var  2) config_template.R next to this script
+env_config <- Sys.getenv("SCMULTIPREDICT_CONFIG", unset = "")
+if (nchar(env_config) > 0) {
+  config_path <- normalizePath(env_config, mustWork = FALSE)
+} else {
+  config_path <- file.path(script_dir, "config_template.R")
+  if (!file.exists(config_path)) {
+    config_path <- "config_template.R"
+  }
+}
+
+if (!file.exists(config_path)) {
+  stop("Configuration file not found: ", config_path,
+       "\n  Tip: set SCMULTIPREDICT_CONFIG=/path/to/your/config.R")
+}
+
+cat("Loading configuration from:", config_path, "\n")
+source(config_path)
 
 # ============================================================================
 # LOAD REQUIRED LIBRARIES
@@ -717,4 +727,4 @@ cat(sprintf("  - %s_qc_histograms_prefilter.pdf/png  (Distributions)\n", SAMPLE_
 cat(sprintf("  - %s_qc_scatter_prefilter.pdf/png     (2D scatter plots)\n", SAMPLE_NAME))
 cat("\n*** IMPORTANT: Review the QC plots to adjust thresholds in config.R if needed ***\n")
 
-cat("\nNext step: Run 02a_data_splitting.R\n")
+cat("\nNext step: Run 02_data_splitting.R\n")

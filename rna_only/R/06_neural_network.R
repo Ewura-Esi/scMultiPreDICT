@@ -25,30 +25,49 @@
 # Record start time
 start_time <- Sys.time()
 
-if (!exists("CONFIG_LOADED")) {
-  # Get the directory of this script to source config.R
-  get_script_dir <- function() {
-    args <- commandArgs(trailingOnly = FALSE)
-    file_arg <- grep("^--file=", args, value = TRUE)
-    if (length(file_arg) > 0) {
-      return(dirname(normalizePath(sub("^--file=", "", file_arg))))
-    }
-    return(".")
+# Get the directory of this script to source config.R
+get_script_dir <- function() {
+  args <- commandArgs(trailingOnly = FALSE)
+  file_arg <- grep("^--file=", args, value = TRUE)
+  if (length(file_arg) > 0) {
+    return(dirname(normalizePath(sub("^--file=", "", file_arg))))
   }
-  script_dir <- get_script_dir()
+  return(".")
+}
+script_dir <- get_script_dir()
 
-  # Source configuration file
-  config_path <- file.path(script_dir, "config.R")
+# Source configuration file
+# Priority: 1) SCMULTIPREDICT_CONFIG env var  2) config_template.R next to this script
+env_config <- Sys.getenv("SCMULTIPREDICT_CONFIG", unset = "")
+if (nchar(env_config) > 0) {
+  config_path <- normalizePath(env_config, mustWork = FALSE)
+} else {
+  config_path <- file.path(script_dir, "config_template.R")
   if (!file.exists(config_path)) {
-    config_path <- "config.R"
+    config_path <- "config_template.R"
   }
+}
 
-  if (!file.exists(config_path)) {
-    stop("config.R not found! Please ensure config.R is in the same directory as this script.")
-  }
+if (!file.exists(config_path)) {
+  stop("Configuration file not found: ", config_path,
+       "\n  Tip: set SCMULTIPREDICT_CONFIG=/path/to/your/config.R")
+}
 
-  cat("Loading configuration from:", config_path, "\n")
-  source(config_path)
+cat("Loading configuration from:", config_path, "\n")
+source(config_path)
+
+resource_monitor_candidates <- c(
+  file.path(script_dir, "..", "shared", "R", "resource_monitor.R"),
+  file.path(script_dir, "..", "..", "shared", "R", "resource_monitor.R"),
+  file.path(getwd(), "shared", "R", "resource_monitor.R"),
+  file.path(getwd(), "..", "shared", "R", "resource_monitor.R")
+)
+resource_monitor_candidates <- normalizePath(resource_monitor_candidates, mustWork = FALSE)
+resource_monitor_path <- resource_monitor_candidates[file.exists(resource_monitor_candidates)][1]
+if (!is.na(resource_monitor_path) && file.exists(resource_monitor_path)) {
+  source(resource_monitor_path)
+} else {
+  stop("Resource monitor helper not found. Checked: ", paste(resource_monitor_candidates, collapse = "; "))
 }
 
 # ============================================================================
@@ -295,6 +314,14 @@ cat(sprintf("  Feature type: HVG expression only (RNA-only)\n"))
 # ============================================================================
 
 train_dl_for_gene <- function(gene_data, gene_name, gene_set_name, output_base_dir) {
+  gene_timing_start <- proc.time()
+  gene_resource_monitor <- scmp_start_resource_monitor()
+  gene_resource_stats <- NULL
+  on.exit({
+    if (is.null(gene_resource_stats)) {
+      try(scmp_stop_resource_monitor(gene_resource_monitor), silent = TRUE)
+    }
+  }, add = TRUE)
   
   cat(sprintf("\n=== Processing Gene: %s ===\n", gene_name))
   
@@ -583,6 +610,28 @@ train_dl_for_gene <- function(gene_data, gene_name, gene_set_name, output_base_d
   
   # Metrics
   write_csv(all_metrics, file.path(gene_output_dir, "metrics.csv"))
+  timing_elapsed <- proc.time() - gene_timing_start
+  gene_resource_stats <- scmp_stop_resource_monitor(gene_resource_monitor)
+  resource_usage <- data.frame(
+    Sample = SAMPLE_NAME,
+    Gene = gene_name,
+    GeneSet = gene_set_name,
+    Model = "NeuralNet",
+    Timing_Scope = "train_predict_save",
+    Wall_Seconds = unname(timing_elapsed[["elapsed"]]),
+    User_CPU_Seconds = unname(timing_elapsed[["user.self"]]),
+    System_CPU_Seconds = unname(timing_elapsed[["sys.self"]]),
+    Max_RSS_MB = gene_resource_stats$Max_RSS_MB,
+    Peak_CUDA_Allocated_MB = NA_real_,
+    Feature_Type = "RNA_only",
+    N_Features = ncol(x_tr),
+    N_Train = nrow(x_tr),
+    N_Validation = nrow(x_va),
+    N_Test = nrow(x_te),
+    Recorded_At = as.character(Sys.time()),
+    stringsAsFactors = FALSE
+  )
+  write_csv(resource_usage, file.path(gene_output_dir, "model_resource_usage.csv"))
   
   # Predictions
   write_csv(data.frame(Cell_ID = cells_tr, Actual = y_tr_vec, DeepNN = pred_tr),
@@ -664,8 +713,10 @@ aggregate_results <- function(results, output_dir, gene_set_name) {
       group_by(Model, Split) %>%
       summarise(
         N_Genes = n_distinct(Gene),
-        Mean_R2 = mean(R2, na.rm = TRUE),
         Median_R2 = median(R2, na.rm = TRUE),
+        Median_RMSE = median(RMSE, na.rm = TRUE),
+        Median_Spearman = median(Spearman, na.rm = TRUE),
+        Mean_R2 = mean(R2, na.rm = TRUE),
         SD_R2 = sd(R2, na.rm = TRUE),
         Mean_RMSE = mean(RMSE, na.rm = TRUE),
         Mean_Spearman = mean(Spearman, na.rm = TRUE),
@@ -675,8 +726,13 @@ aggregate_results <- function(results, output_dir, gene_set_name) {
     write_csv(summary, file.path(output_dir, "summary_statistics.csv"))
     cat("  ✓ Saved summary statistics\n")
     
-    cat("\nPerformance Summary (Test Set):\n")
-    print(summary %>% filter(Split == "Test"), n = Inf)
+    cat("\nPerformance Summary (Test Set, median-based):\n")
+    print(
+      summary %>%
+        filter(Split == "Test") %>%
+        select(Model, Split, N_Genes, Median_R2, SD_R2, Median_RMSE, Median_Spearman),
+      n = Inf
+    )
   }
   
   statuses <- sapply(results, function(x) x$status)
@@ -831,8 +887,10 @@ generate_summary_plots <- function(all_results, output_dir) {
   summary_stats <- test_results %>%
     summarise(
       N_Genes = n(),
-      Mean_R2 = mean(R2, na.rm = TRUE),
       Median_R2 = median(R2, na.rm = TRUE),
+      Median_RMSE = median(RMSE, na.rm = TRUE),
+      Median_Spearman = median(Spearman, na.rm = TRUE),
+      Mean_R2 = mean(R2, na.rm = TRUE),
       SD_R2 = sd(R2, na.rm = TRUE),
       Min_R2 = min(R2, na.rm = TRUE),
       Max_R2 = max(R2, na.rm = TRUE),
@@ -846,8 +904,11 @@ generate_summary_plots <- function(all_results, output_dir) {
   write.csv(summary_stats, summary_file, row.names = FALSE)
   cat(sprintf("Saved summary statistics: %s\n", summary_file))
   
-  cat("\n=== DEEP NEURAL NETWORK SUMMARY (Test Set) ===\n\n")
-  print(summary_stats)
+  cat("\n=== DEEP NEURAL NETWORK SUMMARY (Test Set, median-based) ===\n\n")
+  print(summary_stats %>% select(
+    N_Genes, Median_R2, SD_R2, Min_R2, Max_R2,
+    N_Positive_R2, Pct_Positive_R2, Median_Spearman, Median_RMSE
+  ))
   
   return(list(test_results = test_results, summary_stats = summary_stats))
 }

@@ -3,14 +3,13 @@
 # scMultiPreDICT - Master Pipeline Runner
 # ============================================================================
 #
-# This script runs the complete scMultiPreDICT pipeline:
-#   1. Quality Control
-#   2. Data Splitting & Target Gene Selection
-#   3. Metacell Creation
-#   4. Feature Extraction
-#   5. Model Training
-#   6. Results Aggregation
-#   7. Plotting
+# This script runs the ATAC-only scMultiPreDICT pipeline:
+#   1. Metacell Creation (LSI-based kNN smoothing)
+#   2. Feature Extraction
+#   3. Linear Models (Ridge, Lasso, Elastic Net, Random Forest)
+#   4. Neural Network Training
+#
+# Prerequisites: Combined pipeline steps 1-2 must have completed first.
 #
 # Usage:
 #   Rscript run_pipeline.R                    # Run all steps
@@ -64,6 +63,7 @@ Steps:
   3: Model Training (Linear + RF)
   4: Neural Network Training
 
+
 Example:
   Rscript run_pipeline.R --config my_config.R --steps 1,2,3
 ")
@@ -105,7 +105,7 @@ cat(sprintf("\nSteps to run: %s\n", paste(steps_to_run, collapse = ", ")))
 # Define step information
 step_info <- list(
   list(name = "Metacell Creation", 
-       script = "R/03a_metacell_creation.R"),
+       script = "R/03_metacell_creation.R"),
   list(name = "Feature Extraction", 
        script = "R/04_feature_extraction.R"),
   list(name = "Model Training", 

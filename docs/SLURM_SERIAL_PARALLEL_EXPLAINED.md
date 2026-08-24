@@ -106,7 +106,7 @@ Dataset B:  [==Step1==]  [===Step2===]  [==Step3==]
 
 ### The problem with the old approach
 
-The old sbatch files (like `step_030_YOUR_SAMPLE_NAME.sbatch`) had everything **hardcoded** — the sample name, paths, conda env, resource amounts. For each new dataset, you'd need to copy and edit 4 sbatch files. For 5 datasets × 4 steps = 20 files to manage. That doesn't scale.
+The old sbatch files (like `step_030_YOUR_SAMPLE_NAME.sbatch`) had everything **hardcoded** — the sample name, paths, conda env, resource amounts. For each new dataset, you'd need to copy and edit 4–6 sbatch files. For 5 datasets × 6 steps (combined pipeline) = 30 files to manage. That doesn't scale.
 
 ### The solution: 3 pieces
 
@@ -115,8 +115,8 @@ The old sbatch files (like `step_030_YOUR_SAMPLE_NAME.sbatch`) had everything **
 │                       submit_datasets.sh                            │
 │                      (the orchestrator)                             │
 │                                                                     │
-│  Reads submit_settings.sh  →  cluster config (partition, RAM, etc.) │
-│  Reads datasets/*.config.R →  one per dataset                      │
+│  Reads the selected settings file  →  cluster config (partition, RAM, etc.) │
+│  Reads CONFIGS_DIR/*/config.R →  one per dataset                   │
 │  Submits slurm/run_step.sbatch with --dependency chains            │
 └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -140,37 +140,40 @@ The key insight: your `run_pipeline.R` already supports `--config PATH --steps N
 **How variables get passed in:** The `--export` flag on `sbatch` sets environment variables inside the job:
 
 ```bash
-sbatch --export="ALL,CONFIG_PATH=/path/to/E7.5_rep1.config.R,STEP_NUM=1,PIPELINE_DIR=/path/to/rna_only,CONDA_ENV_NAME=r-bioc-43" slurm/run_step.sbatch
+sbatch --export="ALL,CONFIG_PATH=/path/to/configs/rna_only/E7.5_rep1/config.R,STEP_NUM=1,PIPELINE_DIR=/path/to/rna_only,CONDA_ENV_NAME=r-bioc-43" slurm/run_step.sbatch
 ```
 
 Inside `run_step.sbatch`, `$CONFIG_PATH`, `$STEP_NUM`, etc. are available as regular bash variables.
 
-#### Piece 2: Per-dataset config files (`datasets/*.config.R`)
+#### Piece 2: Per-dataset config files (external `CONFIGS_DIR`)
 
-Instead of one `config.R` that you keep overwriting, each dataset gets its **own** config file:
+Instead of one `config.R` that you keep overwriting, each dataset gets its **own** config file stored **outside the repo** in your `CONFIGS_DIR`:
 
 ```
-datasets/
-  E7.5_rep1.config.R    ← paths/settings for E7.5_rep1
-  E7.5_rep2.config.R    ← paths/settings for E7.5_rep2
-  T_Cells.config.R      ← paths/settings for T_Cells
+CONFIGS_DIR/                          ← set in your chosen settings file
+  E7.5_rep1/
+    config.R    ← paths/settings for E7.5_rep1
+  E7.5_rep2/
+    config.R    ← paths/settings for E7.5_rep2
+  T_Cells/
+    config.R    ← paths/settings for T_Cells
 ```
 
-Each is a copy of `config_template.R` with dataset-specific values filled in (SAMPLE_NAME, file paths, species, etc.). They live side by side and never conflict.
+Each is a copy of `config_template.R` with dataset-specific values filled in (SAMPLE_NAME, file paths, species, etc.). They live outside the repo so user-specific paths are never committed to git.
 
 #### Piece 3: The orchestrator (`submit_datasets.sh`)
 
 This bash script automates the "submit chains" pattern. Here's the logic in pseudocode:
 
 ```
-load cluster settings from submit_settings.sh
-find all *.config.R files in datasets/
+load cluster settings from the selected settings file  (includes CONFIGS_DIR)
+find all config.R files at CONFIGS_DIR/*/config.R
 
 for each config file:
-    dataset_name = filename without .config.R
+    dataset_name = name of the parent directory
     prev_job_id = ""
 
-    for each step (1, 2, 3, 4):
+    for each step (1–4 for rna_only/atac_only; 1–6 for combined):
         if prev_job_id exists:
             job_id = sbatch --dependency=afterok:prev_job_id ...
         else:
@@ -178,17 +181,20 @@ for each config file:
 
         prev_job_id = job_id
 
-    print "Chain: job1 → job2 → job3 → job4"
+    print "Chain: job1 → job2 → ... → jobN"  # N=4 for rna_only/atac_only, N=6 for combined
 ```
 
 Because the outer loop processes each dataset independently, dataset chains have no cross-dependencies and run **in parallel**.
 
 #### Cluster settings (`submit_settings.sh`)
 
+The default location is `<pipeline>/submit_settings.sh`, but each submission script can also use an external file via `--settings` (or `--combined-settings` / `--rna-settings` / `--atac-settings` for `submit_all.sh`).
+
 This separates **cluster-specific stuff** (partition name, conda env, how much RAM per step) from **dataset-specific stuff** (paths, species, etc.):
 
 ```bash
 # submit_settings.sh — configured ONCE for your cluster
+CONFIGS_DIR="/path/to/your/configs/rna_only"   # external configs dir
 PARTITION="compute"
 CONDA_ENV_R="r-bioc-43"
 STEP_1_CPUS=32
@@ -207,22 +213,26 @@ You configure cluster settings once, dataset configs once each, and you're done.
 ./submit_datasets.sh
 ```
 
-1. Reads `submit_settings.sh` for cluster config (partition, RAM, etc.)
-2. Scans `datasets/*.config.R` — finds 3 files → 3 datasets
-3. For **E7.5_rep1**: submits step 1 (gets job 100), step 2 depends on 100 (gets 101), step 3 depends on 101 (gets 102), step 4 depends on 102 (gets 103)
-4. For **E7.5_rep2**: submits step 1 (gets 104), step 2 depends on 104 (gets 105), ... (**no link to jobs 100–103!**)
+*(Example below uses the combined pipeline — 6 steps. For rna_only/atac_only, the same pattern applies with 4 steps.)*
+
+1. Reads the selected settings file for cluster config (partition, RAM, etc.)
+2. Scans `CONFIGS_DIR/*/config.R` — finds 3 folders → 3 datasets
+3. For **E7.5_rep1**: submits step 1 (gets job 100), step 2 depends on 100 (gets 101), ..., step 6 depends on 104 (gets 105)
+4. For **E7.5_rep2**: submits step 1 (gets 106), step 2 depends on 106 (gets 107), ... (**no link to jobs 100–105!**)
 5. For **T_Cells**: same pattern, independent chain
 6. Prints a summary showing all the chains
 
-From SLURM's perspective, 12 jobs are now queued:
+From SLURM's perspective, 18 jobs are now queued (3 datasets × 6 steps):
 
 ```
-Job 100: metacell_E7.5_rep1         (running)
-Job 101: feature_extract_E7.5_rep1  (pending — Dependency on 100)
-Job 102: linear_models_E7.5_rep1    (pending — Dependency on 101)
-Job 103: neural_network_E7.5_rep1   (pending — Dependency on 102)
-Job 104: metacell_E7.5_rep2         (running)       ← parallel with 100!
-Job 105: feature_extract_E7.5_rep2  (pending — Dependency on 104)
+Job 100: qc_preprocess_E7.5_rep1    (running)
+Job 101: data_split_E7.5_rep1       (pending — Dependency on 100)
+Job 102: metacell_E7.5_rep1         (pending — Dependency on 101)
+Job 103: feature_extract_E7.5_rep1  (pending — Dependency on 102)
+Job 104: linear_models_E7.5_rep1    (pending — Dependency on 103)
+Job 105: neural_network_E7.5_rep1   (pending — Dependency on 104)
+Job 106: qc_preprocess_E7.5_rep2    (running)       ← parallel with 100!
+Job 107: data_split_E7.5_rep2       (pending — Dependency on 106)
 ...
 ```
 
@@ -233,15 +243,17 @@ SLURM runs as many as the cluster allows simultaneously. Each dataset's steps wa
 ## How to Add a New Dataset in the Future
 
 ```bash
-cd rna_only/   # or atac_only/ or combined/
+# Set CONFIGS_DIR to match what's in your chosen settings file
+CONFIGS_DIR=/path/to/your/configs/rna_only   # or combined / atac_only
 
-# 1. Copy the template
-cp config_template.R datasets/NEW_SAMPLE.config.R
+# 1. Create a subfolder for the new dataset and copy the template
+mkdir -p ${CONFIGS_DIR}/NEW_SAMPLE
+cp rna_only/R/config_template.R ${CONFIGS_DIR}/NEW_SAMPLE/config.R
 
 # 2. Edit it — change SAMPLE_NAME, file paths, species, etc.
-nano datasets/NEW_SAMPLE.config.R    # or use any editor
+nano ${CONFIGS_DIR}/NEW_SAMPLE/config.R    # or use any editor
 
-# 3. Submit (it automatically picks up the new file)
+# 3. Submit (it automatically picks up the new folder)
 ./submit_datasets.sh --dry-run    # preview first!
 ./submit_datasets.sh              # for real
 ```
@@ -256,7 +268,7 @@ That's it. No sbatch files to create, no dependency chains to manage manually.
 # Preview what would happen (NO jobs submitted)
 ./submit_datasets.sh --dry-run
 
-# Submit ALL datasets in datasets/
+# Submit ALL datasets found in CONFIGS_DIR
 ./submit_datasets.sh
 
 # Submit only specific datasets
@@ -274,6 +286,9 @@ That's it. No sbatch files to create, no dependency chains to manage manually.
 
 # Combine everything
 ./submit_datasets.sh --datasets E7.5_rep1 --start-step 2 --stop-step 3 --dry-run
+
+# Use a settings file outside the repo
+./submit_datasets.sh --settings /path/to/rna_submit_settings.sh --dry-run
 ```
 
 ---
@@ -343,23 +358,31 @@ When you cancel a job, its dependent jobs also get cancelled automatically.
 │
 ├── submit_datasets.sh              # Master orchestration script (run this!)
 ├── submit_settings.template.sh     # Cluster settings template
-├── submit_settings.sh              # YOUR cluster settings (you create this)
+├── submit_settings.sh              # Optional default location for cluster settings
+│                                   # Includes CONFIGS_DIR — path to external configs
 │
-├── datasets/                       # Per-dataset configuration directory
+├── datasets/                       # Empty placeholder — configs live OUTSIDE the repo
 │   ├── README.md                   # Setup instructions
-│   ├── .gitkeep                    # Keeps empty dir in git
-│   ├── E7.5_rep1.config.R          # (you create these)
-│   ├── E7.5_rep2.config.R
-│   └── T_Cells.config.R
+│   └── .gitkeep
 │
 ├── slurm/
 │   ├── run_step.sbatch             # Generic parameterized step runner
 │   └── run_step_python.sbatch      # (combined/ only) For Python steps
 │
-├── config_template.R               # Template to copy into datasets/
-├── config.R                        # Still works for single-dataset runs
-├── run_pipeline.R                  # Unchanged — core pipeline runner
-└── R/                              # Unchanged — analysis scripts
+├── R/config_template.R             # Template — copy to CONFIGS_DIR/DATASET/config.R
+├── run_pipeline.R                  # Core pipeline runner
+└── R/                              # Analysis scripts
+```
+
+**Your external configs directory** (set as `CONFIGS_DIR` in your chosen settings file):
+```
+CONFIGS_DIR/
+├── E7.5_rep1/
+│   └── config.R                    # (you create these)
+├── E7.5_rep2/
+│   └── config.R
+└── T_Cells/
+    └── config.R
 ```
 
 ### What each file does
@@ -367,8 +390,8 @@ When you cancel a job, its dependent jobs also get cancelled automatically.
 | File | You edit it? | Purpose |
 |------|:---:|---------|
 | `submit_settings.template.sh` | No | Reference template |
-| `submit_settings.sh` | **Yes, once** | Your cluster's partition, conda env, RAM per step |
-| `datasets/SAMPLE.config.R` | **Yes, per dataset** | Sample name, input paths, species, output dirs |
+| `submit_settings.sh` | Optional default | Your cluster's partition, conda env, RAM per step, and `CONFIGS_DIR` path if you keep settings inside the repo |
+| `CONFIGS_DIR/SAMPLE/config.R` | **Yes, per dataset** | Sample name, input paths, species, output dirs — lives outside the repo |
 | `submit_datasets.sh` | No | Reads settings + configs, submits SLURM chains |
 | `slurm/run_step.sbatch` | No | Receives env vars, runs `Rscript run_pipeline.R --config X --steps N` |
 
@@ -389,6 +412,6 @@ The core pattern is simple:
 - **Serial within a dataset:** `--dependency=afterok:PREVIOUS_JOB_ID`
 - **Parallel across datasets:** Submit independent chains with no cross-dependencies
 - **Parameterized jobs:** One sbatch template + `--export` variables instead of many hardcoded files
-- **Per-dataset configs:** Each dataset gets its own `.config.R` in the `datasets/` directory
+- **Per-dataset configs:** Each dataset gets its own `config.R` in `CONFIGS_DIR/DATASET_NAME/` — outside the repo
 
 This pattern applies to **any** multi-step SLURM workflow — not just scMultiPreDICT. Once you understand `--dependency` and `--export`, you can build this for any pipeline.

@@ -2,9 +2,16 @@
 # RNA-ONLY PIPELINE CONFIGURATION TEMPLATE
 # ============================================================================
 # This is a TEMPLATE file. To use:
-#   1. Copy this file to config.R:  cp config_template.R config.R
-#   2. Edit config.R with YOUR dataset-specific paths
-#   3. Run the pipeline: Rscript run_pipeline.R
+#   1. Copy this file to your dataset-specific config folder, e.g.:
+#        cp rna_only/R/config_template.R /path/to/configs/E7.5_rep1/rna_only_config.R
+#   2. Edit that copy with YOUR dataset-specific paths and parameters
+#   3. Point the pipeline to it via environment variable:
+#        export SCMULTIPREDICT_CONFIG=/path/to/configs/E7.5_rep1/rna_only_config.R
+#   4. Run steps directly:
+#        Rscript rna_only/R/03_metacell_creation.R
+#
+# One config per dataset. Change K_NEIGHBORS / N_HVG_FEATURES in the same
+# config and re-run — the output folders rename themselves automatically.
 #
 # IMPORTANT: The RNA-only pipeline requires outputs from the combined pipeline:
 #   - Seurat object with train/val/test splits
@@ -28,6 +35,9 @@ COMBINED_PIPELINE_DIR <- "/path/to/combined/pipeline/output"
 # Seurat object with splits (from combined pipeline Step 02)
 INPUT_SEURAT_SPLITS <- file.path(COMBINED_PIPELINE_DIR, "splits", SAMPLE_NAME,
                                   paste0(SAMPLE_NAME, "_seurat_obj_with_splits.rds"))
+
+# Target gene directory (from combined pipeline)
+INPUT_TARGET_GENES_DIR <- file.path(COMBINED_PIPELINE_DIR, "target_genes", SAMPLE_NAME)
 
 # ============================================================================
 # SECTION 3: OUTPUT DIRECTORIES
@@ -76,27 +86,113 @@ SEED_METACELL <- 2025
 # ============================================================================
 # SECTION 7: TARGET GENE CONFIGURATION
 # ============================================================================
-# Use the SAME pre-computed target gene lists across all 3 pipelines for fair comparison.
-# Pre-computed files are provided in the repo under data/target_genes/.
-# Use ABSOLUTE paths (or paths relative to the directory you run Rscript from).
-HVG_GENE_FILE <- "<PATH_TO_HVG_GENE_LIST>"       # e.g., "/abs/path/to/repo/data/target_genes/E7.5_rep2/target_genes_hvg_100.txt"
-RANDOM_GENE_FILE <- "<PATH_TO_RANDOM_GENE_LIST>"  # e.g., "/abs/path/to/repo/data/target_genes/E7.5_rep2/target_genes_random_100.txt"
+# Use the same target genes as the combined pipeline for fair comparison.
+# Leave these blank to automatically consume the combined pipeline outputs.
+HVG_GENE_FILE <- ""
+RANDOM_GENE_FILE <- ""
+
+N_HVG_GENES <- 100
+N_RANDOM_TARGET_GENES <- 100
+
+AUTO_HVG_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, sprintf("target_genes_hvg_%d.txt", N_HVG_GENES))
+AUTO_RANDOM_GENE_FILE <- file.path(INPUT_TARGET_GENES_DIR, sprintf("target_genes_random_%d.txt", N_RANDOM_TARGET_GENES))
 
 # Which gene sets to analyze
 MODEL_GENE_SET <- "both"  # Options: "HVG", "Random_genes", "both"
+
+normalize_optional_path <- function(path_value) {
+  if (is.null(path_value) || length(path_value) == 0) {
+    return("")
+  }
+
+  path_value <- trimws(as.character(path_value[[1]]))
+  if (!nzchar(path_value)) {
+    return("")
+  }
+
+  path.expand(path_value)
+}
+
+target_gene_set_requested <- function(set_name, model_gene_set = MODEL_GENE_SET) {
+  model_gene_set %in% c("both", set_name)
+}
+
+resolve_target_gene_file <- function(user_path, auto_path, use_gene_set = TRUE) {
+  user_path <- normalize_optional_path(user_path)
+  auto_path <- normalize_optional_path(auto_path)
+
+  if (nzchar(user_path)) {
+    return(user_path)
+  }
+
+  if (use_gene_set || (nzchar(auto_path) && file.exists(auto_path))) {
+    return(auto_path)
+  }
+
+  ""
+}
+
+USE_HVG_TARGETS <- target_gene_set_requested("HVG")
+USE_RANDOM_TARGETS <- target_gene_set_requested("Random_genes")
+
+HVG_GENE_FILE_USER <- normalize_optional_path(HVG_GENE_FILE)
+RANDOM_GENE_FILE_USER <- normalize_optional_path(RANDOM_GENE_FILE)
+AUTO_HVG_GENE_FILE <- normalize_optional_path(AUTO_HVG_GENE_FILE)
+AUTO_RANDOM_GENE_FILE <- normalize_optional_path(AUTO_RANDOM_GENE_FILE)
+
+RESOLVED_HVG_GENE_FILE <- resolve_target_gene_file(
+  HVG_GENE_FILE_USER,
+  AUTO_HVG_GENE_FILE,
+  use_gene_set = USE_HVG_TARGETS
+)
+RESOLVED_RANDOM_GENE_FILE <- resolve_target_gene_file(
+  RANDOM_GENE_FILE_USER,
+  AUTO_RANDOM_GENE_FILE,
+  use_gene_set = USE_RANDOM_TARGETS
+)
 
 # ============================================================================
 # SECTION 8: FEATURE EXTRACTION PARAMETERS
 # ============================================================================
 # For RNA-only, features are top HVG expression values
-N_HVG_FEATURES <- 50  # Number of HVG features per target gene
-SEED_FEATURES <- 123  # Random seed for feature extraction
+SEED_FEATURES <- 123
+N_HVG_FEATURES <- 1000  # Number of HVG features per target gene
 
 # ============================================================================
 # SECTION 9: MODEL TRAINING PARAMETERS
 # ============================================================================
 SEED_MODEL <- 123
 RF_N_TREES <- 500
+SAVE_TRAINED_MODELS <- TRUE  # Set FALSE to skip saving the validation-best fitted model object
+
+# --- XGBoost validation tuning (Step 100) ---
+XGB_TUNE <- FALSE
+XGB_TUNE_N_CONFIGS <- 20
+XGB_TUNE_GENES_PER_SET <- 5
+XGB_TUNE_SEED <- SEED_MODEL
+XGB_TUNE_NROUNDS <- 2000
+XGB_TUNE_EARLY_STOPPING_ROUNDS <- 50
+XGB_TUNE_MAX_DEPTH_VALUES <- c(2L, 3L, 4L, 6L)
+XGB_TUNE_ETA_VALUES <- c(0.01, 0.03, 0.05, 0.1)
+XGB_TUNE_MIN_CHILD_WEIGHT_VALUES <- c(1, 5, 10)
+XGB_TUNE_SUBSAMPLE_VALUES <- c(0.6, 0.8, 1.0)
+XGB_TUNE_COLSAMPLE_BYTREE_VALUES <- c(0.5, 0.8, 1.0)
+XGB_TUNE_GAMMA_VALUES <- c(0, 0.1, 1)
+XGB_TUNE_ALPHA_VALUES <- c(0, 0.1, 1)
+XGB_TUNE_LAMBDA_VALUES <- c(1, 5, 10)
+XGB_NUM_THREADS <- 1
+
+# --- XGBoost ---
+XGB_NROUNDS <- 500
+XGB_MAX_DEPTH <- 6
+XGB_ETA <- 0.05
+XGB_SUBSAMPLE <- 0.8
+XGB_COLSAMPLE_BYTREE <- 0.8
+XGB_MIN_CHILD_WEIGHT <- 1
+XGB_GAMMA <- 0
+XGB_ALPHA <- 0
+XGB_LAMBDA <- 1
+XGB_EARLY_STOPPING_ROUNDS <- 20
 
 # Neural network settings
 NN_HIDDEN_UNITS <- 256
@@ -116,11 +212,30 @@ NN_GRID_BATCH <- c(256, 512)
 # Conda environment for TensorFlow/Keras
 CONDA_ENV_NAME <- "your_conda_env"
 # ============================================================================
-# SECTION 10: COMPUTATIONAL RESOURCES
+# SECTION 10: COMPUTATIONAL RESOURCES  & SLURM SETTINGS
 # ============================================================================
 N_CORES <- 4
 MAX_CORES_TRAINING <- 32
+
+# Batch processing for gene-level parallelization (Step 05)
+GENES_PER_BATCH <- 20            # Number of genes to process per batch (prevents resource overload)
+RF_NUM_THREADS <- 1              # Threads per Random Forest model (1 = single-threaded, safer for gene-level parallelism)
+
 USE_DISK_BACKED <- FALSE
+
+CONDA_ENV_R <- "r-bioc-43"
+CONDA_ENV_PYTHON <- "python_env"
+
+SLURM_PARTITION <- "compute"
+
+SLURM_RESOURCES <- list(
+  step_030 = list(cpus = 32, mem_gb = 128, time_hours = 6, job_name = "metacell"),
+  step_040 = list(cpus = 32, mem_gb = 128, time_hours = 8, job_name = "feature_extract"),
+  step_050 = list(cpus = 32, mem_gb = 200, time_hours = 12, job_name = "model_linear"),
+  step_060 = list(cpus = 16, mem_gb = 200, time_hours = 24, job_name = "model_nn")
+)
+
+SLURM_LOG_DIR <- "~/scRNA_only/jobs/logs"
 
 # ============================================================================
 # SECTION 11: RESULTS OUTPUT DIRECTORIES
@@ -136,7 +251,7 @@ NN_ARCH_LABEL <- switch(
 )
 
 OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
-OUTPUT_MODELS_NN_DIR <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
+OUTPUT_MODELS_NN_DIR <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS", SAMPLE_NAME, DIMRED_METHOD_SUFFIX, NN_ARCH_LABEL)
 OUTPUT_FIGURES_DIR <- file.path(BASE_RESULTS_DIR, "figures", SAMPLE_NAME, DIMRED_METHOD_SUFFIX)
 
 # ============================================================================
@@ -160,6 +275,31 @@ create_output_directories <- function() {
   }
 }
 
+#' Print configured output directories for quick sanity checks
+print_output_directories <- function() {
+  cat("\n")
+  cat("=", rep("=", 70), "\n", sep = "")
+  cat("OUTPUT DIRECTORY CONFIGURATION\n")
+  cat("=", rep("=", 70), "\n\n", sep = "")
+
+  cat(sprintf("Sample: %s\n", SAMPLE_NAME))
+  cat(sprintf("Dimensionality Reduction Method: %s (%s)\n\n",
+              DIM_REDUCTION_METHOD, DIMRED_METHOD_SUFFIX))
+
+  cat("INPUTS:\n")
+  cat(sprintf("  Combined splits:    %s\n", path.expand(INPUT_SEURAT_SPLITS)))
+  cat(sprintf("  Target gene dir:    %s\n\n", path.expand(INPUT_TARGET_GENES_DIR)))
+
+  cat("OUTPUTS:\n")
+  cat(sprintf("  Metacells:          %s\n", path.expand(OUTPUT_METACELLS_DIR)))
+  cat(sprintf("  Features:           %s\n", path.expand(OUTPUT_FEATURES_DIR)))
+  cat(sprintf("  Linear Models:      %s\n", path.expand(OUTPUT_MODELS_LINEAR_DIR)))
+  cat(sprintf("  Neural Networks:    %s\n", path.expand(OUTPUT_MODELS_NN_DIR)))
+  cat(sprintf("  Figures:            %s\n\n", path.expand(OUTPUT_FIGURES_DIR)))
+
+  cat("=", rep("=", 70), "\n\n", sep = "")
+}
+
 load_annotation_packages <- function() {
   if (SPECIES == "mouse") {
     suppressPackageStartupMessages(library(EnsDb.Mmusculus.v79))
@@ -175,24 +315,20 @@ print_config <- function() {
   cat("Sample:", SAMPLE_NAME, "\n")
   cat("Species:", SPECIES, "(", GENOME, ")\n")
   cat("Dimensionality Reduction:", DIM_REDUCTION_METHOD, "\n")
+  cat("Model gene set:", MODEL_GENE_SET, "\n")
   cat("Input Seurat:", INPUT_SEURAT_SPLITS, "\n\n")
-}
-
-print_output_directories <- function() {
-  cat("\n=======================================================================\n")
-  cat("OUTPUT DIRECTORIES\n")
-  cat("=======================================================================\n\n")
-  cat("  Metacells:       ", path.expand(OUTPUT_METACELLS_DIR), "\n")
-  cat("  Features:        ", path.expand(OUTPUT_FEATURES_DIR), "\n")
-  cat("  Linear Models:   ", path.expand(OUTPUT_MODELS_LINEAR_DIR), "\n")
-  cat("  Neural Networks: ", path.expand(OUTPUT_MODELS_NN_DIR), "\n")
-  cat("  Figures:         ", path.expand(OUTPUT_FIGURES_DIR), "\n\n")
 }
 
 validate_config <- function() {
   errors <- c()
   if (!file.exists(path.expand(INPUT_SEURAT_SPLITS))) {
     errors <- c(errors, paste("INPUT_SEURAT_SPLITS not found:", INPUT_SEURAT_SPLITS))
+  }
+  if (nzchar(HVG_GENE_FILE_USER) && !file.exists(HVG_GENE_FILE_USER)) {
+    errors <- c(errors, paste("HVG_GENE_FILE not found:", HVG_GENE_FILE_USER))
+  }
+  if (nzchar(RANDOM_GENE_FILE_USER) && !file.exists(RANDOM_GENE_FILE_USER)) {
+    errors <- c(errors, paste("RANDOM_GENE_FILE not found:", RANDOM_GENE_FILE_USER))
   }
   if (length(errors) > 0) {
     cat("Configuration errors:\n")
@@ -202,9 +338,198 @@ validate_config <- function() {
   cat("Configuration validated successfully!\n")
 }
 
+# ============================================================================
+# PARAMETER-ENCODED OUTPUT PATHS
+# ============================================================================
+# Output directories re-derived here from actual parameter values.
+# Changing K_NEIGHBORS or N_HVG_FEATURES automatically produces different
+# folder names — no two runs with different parameters share output.
+#
+# Resulting structure:
+#   metacells/{SAMPLE}/{METHOD}/k{K}/
+#   features_extracted/{SAMPLE}/{METHOD}/k{K}/hvg{H}/
+#   models/.../{SAMPLE}/{METHOD}/k{K}/hvg{H}/
+# ============================================================================
+
+METACELL_PARAM_DIR <- paste0("k", K_NEIGHBORS)
+FEATURE_PARAM_DIR  <- paste0("hvg", N_HVG_FEATURES)
+
+OUTPUT_METACELLS_DIR     <- file.path(BASE_OUTPUT_DIR,  "metacells",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR)
+
+OUTPUT_FEATURES_DIR      <- file.path(BASE_OUTPUT_DIR,  "features_extracted",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+OUTPUT_MODELS_LINEAR_DIR <- file.path(BASE_RESULTS_DIR, "models/LINEAR_AND_TREE_BASED",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+OUTPUT_MODELS_NN_DIR     <- file.path(BASE_RESULTS_DIR, "models/NEURAL_NETWORKS",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR, NN_ARCH_LABEL)
+
+OUTPUT_FIGURES_DIR       <- file.path(BASE_RESULTS_DIR, "figures",
+                              SAMPLE_NAME, DIMRED_METHOD_SUFFIX, METACELL_PARAM_DIR, FEATURE_PARAM_DIR)
+
+# ============================================================================
+# AUTO-LOAD MESSAGE
+# ============================================================================
 cat("\n[CONFIG] Loaded RNA-only configuration for sample:", SAMPLE_NAME, "\n")
-cat("[CONFIG] Species:", SPECIES, "| Genome:", GENOME, "\n\n")
+cat("[CONFIG] Species:", SPECIES, "| Genome:", GENOME, "\n")
+cat("[CONFIG] k =", K_NEIGHBORS, "| HVG features =", N_HVG_FEATURES, "\n")
+cat("[CONFIG] Metacells :", OUTPUT_METACELLS_DIR, "\n")
+cat("[CONFIG] Features  :", OUTPUT_FEATURES_DIR, "\n\n")
 
+#' Generate a SLURM sbatch file for a pipeline step
+#' @param step_name Name of step (e.g., "step_031")
+#' @param script_name Name of R/Python script to run
+#' @param output_dir Directory to save sbatch file (default: current directory)
+#' @param conda_env Conda environment name (default: from config)
+#' @param extra_args Additional arguments to pass to the script
+#' @param array_range Optional SLURM array range (e.g., "1-100")
+#' @param is_python Whether the script is Python (default: FALSE for R)
+generate_sbatch <- function(step_name, script_name, output_dir = ".", 
+                          conda_env = NULL, extra_args = "", 
+                          array_range = NULL, is_python = FALSE) {
+  # Get resource settings
+  if (!step_name %in% names(SLURM_RESOURCES)) {
+    stop(sprintf("Unknown step: %s. Available: %s", 
+                 step_name, paste(names(SLURM_RESOURCES), collapse = ", ")))
+  }
+  res <- SLURM_RESOURCES[[step_name]]
 
-# Flag to prevent re-sourcing when called via run_pipeline.R
-CONFIG_LOADED <- TRUE
+  # Default conda environment
+  if (is.null(conda_env)) {
+    conda_env <- if (is_python) CONDA_ENV_PYTHON else CONDA_ENV_R
+  }
+
+  # Format time
+  hours <- floor(res$time_hours)
+  minutes <- round((res$time_hours - hours) * 60)
+  time_str <- sprintf("%02d:%02d:00", hours, minutes)
+
+  # Log directory
+  log_dir <- file.path(path.expand(SLURM_LOG_DIR), res$job_name)
+
+  # Check if GPU is requested
+  use_gpu <- !is.null(res$gpu) && res$gpu
+  gpu_count <- if (!is.null(res$gpu_count)) res$gpu_count else 1
+
+  # Build sbatch content
+  sbatch_lines <- c(
+    "#!/bin/bash",
+    sprintf("#SBATCH --job-name=%s_%s", res$job_name, SAMPLE_NAME),
+    sprintf("#SBATCH -p %s", if (use_gpu) "gpu" else SLURM_PARTITION),
+    sprintf("#SBATCH --time=%s", time_str),
+    sprintf("#SBATCH --output=%s/%%x_%%j.log", log_dir),
+    sprintf("#SBATCH --error=%s/%%x_%%j.err", log_dir),
+    "#SBATCH -N 1",
+    "#SBATCH --ntasks-per-node=1",
+    sprintf("#SBATCH -c %d", res$cpus),
+    sprintf("#SBATCH --mem=%dG", res$mem_gb)
+  )
+
+  # Add GPU if requested
+  if (use_gpu) {
+    sbatch_lines <- c(sbatch_lines, sprintf("#SBATCH --gres=gpu:%d", gpu_count))
+  }
+
+  # Add array if specified
+  if (!is.null(array_range)) {
+    sbatch_lines <- c(sbatch_lines, sprintf("#SBATCH --array=%s", array_range))
+  }
+
+  sbatch_lines <- c(sbatch_lines, "", "set -euo pipefail", "")
+
+  # Create log directory
+  sbatch_lines <- c(sbatch_lines,
+    "# Create log directory",
+    sprintf("mkdir -p \"%s\"", log_dir),
+    ""
+  )
+
+  # Conda activation
+  sbatch_lines <- c(sbatch_lines,
+    "# Initialize and activate conda environment",
+    "source ~/miniconda3/etc/profile.d/conda.sh",
+    sprintf("conda activate %s", conda_env),
+    ""
+  )
+
+  # Environment info
+  sbatch_lines <- c(sbatch_lines,
+    "# Print environment info",
+    "echo \"============================================\"",
+    "echo \"Job Information\"",
+    "echo \"============================================\"",
+    "echo \"Job ID: $SLURM_JOB_ID\"",
+    "echo \"Job Name: $SLURM_JOB_NAME\"",
+    sprintf("echo \"CPUs: %d\"", res$cpus),
+    sprintf("echo \"Memory: %dG\"", res$mem_gb),
+    "echo \"Conda Env: $CONDA_DEFAULT_ENV\"",
+    "echo \"Start Time: $(date)\"",
+    "echo \"============================================\"",
+    ""
+  )
+
+  # Set R library paths if R script
+  if (!is_python) {
+    sbatch_lines <- c(sbatch_lines,
+      "# Set R library paths",
+      "export R_LIBS=\"$CONDA_PREFIX/lib/R/library\"",
+      "export R_LIBS_USER=\"$CONDA_PREFIX/lib/R/library\"",
+      "export R_LIBS_SITE=\"\"",
+      ""
+    )
+  }
+
+  # Run script
+  if (is_python) {
+    run_cmd <- sprintf("python %s %s", script_name, extra_args)
+  } else {
+    run_cmd <- sprintf("Rscript %s %s", script_name, extra_args)
+  }
+
+  sbatch_lines <- c(sbatch_lines,
+    "# Run the script",
+    run_cmd,
+    "",
+    "# Print completion",
+    "echo \"\"",
+    "echo \"Job completed at $(date)\"",
+    "echo \"Exit code: $?\""
+  )
+
+  # Write to file
+  sbatch_filename <- file.path(output_dir, sprintf("%s_%s.sbatch", step_name, SAMPLE_NAME))
+  writeLines(sbatch_lines, sbatch_filename)
+
+  cat(sprintf("Generated: %s\n", sbatch_filename))
+  cat(sprintf("  Resources: %d CPUs, %dG RAM, %s time\n", res$cpus, res$mem_gb, time_str))
+
+  invisible(sbatch_filename)
+}
+#' Generate all sbatch files for the pipeline (scRNA-only)
+#' @param output_dir Directory to save sbatch files
+generate_all_sbatch <- function(output_dir = ".") {
+  cat("\n=== Generating SLURM sbatch files (scRNA-only) ===\n\n")
+
+  # Step 030: Metacell Creation (linear method)
+  generate_sbatch("step_030", "03_metacell_creation.R", output_dir)
+
+  # Step 040: Feature Extraction
+  generate_sbatch("step_040", "04_feature_extraction.R", output_dir)
+
+  # Step 050: Linear/RF Models
+  generate_sbatch("step_050", "05_linear_tree_models.R", output_dir)
+
+  # Step 060: Neural Network
+  generate_sbatch("step_060", "06_neural_network.R", output_dir)
+
+  cat("\nAll sbatch files generated in:", output_dir, "\n")
+  cat("\n=== Pipeline Submission Order ===\n")
+  cat("# Submit in order, waiting for each to complete:\n")
+  cat(sprintf("sbatch step_030_%s.sbatch\n", SAMPLE_NAME))
+  cat(sprintf("sbatch step_040_%s.sbatch\n", SAMPLE_NAME))
+  cat(sprintf("sbatch step_050_%s.sbatch\n", SAMPLE_NAME))
+  cat(sprintf("sbatch step_060_%s.sbatch\n", SAMPLE_NAME))
+  cat("\n")
+}

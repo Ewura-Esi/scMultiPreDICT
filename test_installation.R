@@ -72,6 +72,7 @@ core_packages <- c(
   "ggplot2",
   "glmnet",
   "ranger",
+  "xgboost",
   "RANN"
 )
 
@@ -203,8 +204,8 @@ cat("----------------------------------------------------------\n")
 
 config_templates <- c(
   "combined/R/config_template.R",
-  "rna_only/config_template.R",
-  "atac_only/config_template.R"
+  "rna_only/R/config_template.R",
+  "atac_only/R/config_template.R"
 )
 
 for (template in config_templates) {
@@ -263,8 +264,8 @@ cat("\n")
 cat("Next steps:\n")
 cat("  1. Copy config template to config.R in your chosen pipeline directory:\n")
 cat("       combined:  cd combined && cp R/config_template.R config.R\n")
-cat("       rna_only:  cd rna_only && cp config_template.R config.R\n")
-cat("       atac_only: cd atac_only && cp config_template.R config.R\n")
+cat("       rna_only:  cd rna_only && cp R/config_template.R config.R\n")
+cat("       atac_only: cd atac_only && cp R/config_template.R config.R\n")
 cat("  2. Edit config.R with your dataset paths\n")
 cat("  3. Run: Rscript run_pipeline.R --config config.R\n")
 cat("\n")

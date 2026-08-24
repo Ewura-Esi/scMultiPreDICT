@@ -335,7 +335,8 @@ chrom_assay <-  CreateChromatinAssay(
   counts = subset_atac,
   fragments = frags_subset,
   sep = c(":","-"),
-  genome = "hg38"
+  genome = "hg38",
+  annotation = annotations
 )
 
 # 7. Attach the fragments (Required for calling peaks later) 
@@ -377,7 +378,9 @@ peak_counts <- FeatureMatrix(
 
 seurat_subset[["ATAC"]] <- CreateChromatinAssay(
   counts = peak_counts,
-  fragments = frag
+  fragments = frag,
+  genome = "hg38",
+  annotation = annotations
 )
 
 DefaultAssay(seurat_subset) <- "ATAC"

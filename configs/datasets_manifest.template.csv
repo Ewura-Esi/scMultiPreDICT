@@ -1,0 +1,3 @@
+sample_name,species,input_mtx,input_features,input_barcodes,input_fragments,qc_min_features_rna,qc_max_features_rna,qc_max_percent_mt,qc_min_count_atac,qc_max_count_atac,qc_min_count_rna,qc_max_count_rna,qc_max_nucleosome_signal,qc_min_tss_enrichment,qc_min_gene_fraction
+EXAMPLE_mouse_dataset,mouse,/path/to/dataset1/matrix.mtx.gz,/path/to/dataset1/features.tsv.gz,/path/to/dataset1/barcodes.tsv.gz,/path/to/dataset1/fragments.tsv.gz,,,,,,,,,,
+EXAMPLE_human_dataset_custom_qc,human,/path/to/dataset2/matrix.mtx.gz,/path/to/dataset2/features.tsv.gz,/path/to/dataset2/barcodes.tsv.gz,/path/to/dataset2/fragments.tsv.gz,500,7000,20,,,,,,,

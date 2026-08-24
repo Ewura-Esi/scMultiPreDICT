@@ -9,7 +9,8 @@
 #
 # Pipeline Steps:
 #   1. Quality Control - Cell filtering based on RNA/ATAC metrics
-#   2. Data Splitting - Stratified train/validation/test partitioning (uses pre-computed target gene lists)
+#   2. Data Splitting - Stratified train/validation/test partitioning
+#      + automatic target gene selection when required
 #   3. Metacell Creation - k-NN smoothing for noise reduction
 #   4. Feature Extraction - Gene-specific feature matrix construction
 #   5. Model Training - Linear regression and Random Forest models
@@ -65,7 +66,7 @@ Options:
 
 Pipeline Steps:
   1: Quality Control
-  2: Data Splitting
+  2: Data Splitting (+ auto target gene selection when needed)
   3: Metacell Creation
   4: Feature Extraction
   5: Linear and Tree-Based Model Training
@@ -92,7 +93,7 @@ cat("\n")
 # Load configuration
 if (!file.exists(config_path)) {
   stop("Configuration file not found: ", config_path, 
-       "\nPlease copy R/config_template.R to config.R and modify as needed.")
+       "\nPlease copy config_template.R to config.R and modify as needed.")
 }
 
 source(config_path)
@@ -111,10 +112,10 @@ cat(sprintf("\nSteps to execute: %s\n", paste(steps_to_run, collapse = ", ")))
 metacell_script <- switch(
 
   DIM_REDUCTION_METHOD,
-  "pca_lsi" = "R/03a_metacell_creation_pca_lsi.R",
-  "wnn" = "R/03a_metacell_creation_wnn.R",
-  "multivi" = "R/03a_metacell_creation_multivi.R",
-  "scvi_peakvi" = "R/03a_metacell_creation_scvi_peakvi.R",
+  "pca_lsi" = "R/03_metacell_creation_pca_lsi.R",
+  "wnn" = "R/03_metacell_creation_wnn.R",
+  "multivi" = "R/03_metacell_creation_multivi.R",
+  "scvi_peakvi" = "R/03_metacell_creation_scvi_peakvi.R",
   stop(sprintf("Unknown DIM_REDUCTION_METHOD: %s. Valid options: pca_lsi, wnn, multivi, scvi_peakvi", 
                DIM_REDUCTION_METHOD))
 )
@@ -126,8 +127,8 @@ cat(sprintf("Metacell script: %s\n", metacell_script))
 step_info <- list(
   list(name = "Quality Control", 
        script = "R/01_quality_control.R"),
-  list(name = "Data Splitting", 
-       script = "R/02a_data_splitting.R"),
+  list(name = "Data Splitting + Target Gene Resolution", 
+       script = "R/02_data_splitting.R"),
   list(name = sprintf("Metacell Creation (%s)", DIM_REDUCTION_METHOD), 
        script = metacell_script),
   list(name = "Feature Extraction", 

@@ -9,7 +9,11 @@
 #
 # Setup:
 #   1. Copy submit_settings.template.sh → submit_settings.sh, edit for cluster
-#   2. Create per-dataset configs in datasets/ (copy from config_template.R)
+#      (including CONFIGS_DIR — the external directory for per-dataset configs)
+#      OR keep the settings file elsewhere and pass --settings /path/to/file.sh
+#   2. Create per-dataset configs outside the repo:
+#        mkdir -p CONFIGS_DIR/MY_DATASET
+#        cp R/config_template.R CONFIGS_DIR/MY_DATASET/config.R
 #   3. Run: ./submit_datasets.sh
 #
 # Usage:
@@ -18,6 +22,9 @@
 #   ./submit_datasets.sh --datasets d1,d2     # Submit only specified datasets
 #   ./submit_datasets.sh --start-step 2       # Start from step 2
 #   ./submit_datasets.sh --stop-step 3        # Stop after step 3
+#   ./submit_datasets.sh --new-models resnet  # Also submit PyTorch export + ResNet
+#   ./submit_datasets.sh --new-models resnet --use-existing-export
+#   ./submit_datasets.sh --settings /path/to/atac_submit_settings.sh
 #   ./submit_datasets.sh --help               # Show full usage
 #
 # Pipeline Steps (serial within each dataset):
@@ -32,17 +39,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIPELINE_DIR="$SCRIPT_DIR"
-
-# ─── Load cluster settings ──────────────────────────────────────────────────
-SETTINGS_FILE="${PIPELINE_DIR}/submit_settings.sh"
-if [ ! -f "$SETTINGS_FILE" ]; then
-    echo "ERROR: Settings file not found: $SETTINGS_FILE"
-    echo ""
-    echo "Setup: cp submit_settings.template.sh submit_settings.sh"
-    echo "Then edit submit_settings.sh with your cluster configuration."
-    exit 1
-fi
-source "$SETTINGS_FILE"
+DEFAULT_SETTINGS_FILE="${PIPELINE_DIR}/submit_settings.sh"
+SETTINGS_FILE="${SCMULTIPREDICT_SETTINGS:-$DEFAULT_SETTINGS_FILE}"
 
 # ─── Pipeline step definitions ───────────────────────────────────────────────
 NUM_STEPS=4
@@ -69,6 +67,9 @@ DRY_RUN=false
 SPECIFIC_DATASETS=""
 START_STEP=1
 STOP_STEP=$NUM_STEPS
+NEW_MODELS="${SCMULTIPREDICT_NEW_MODELS:-none}"
+NEW_MODEL_GENE_SET="${SCMULTIPREDICT_NEW_MODEL_GENE_SET:-}"
+USE_EXISTING_EXPORT="${SCMULTIPREDICT_USE_EXISTING_EXPORT:-false}"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -80,6 +81,14 @@ while [[ $# -gt 0 ]]; do
             START_STEP="$2"; shift 2 ;;
         --stop-step)
             STOP_STEP="$2"; shift 2 ;;
+        --settings)
+            SETTINGS_FILE="$2"; shift 2 ;;
+        --new-models)
+            NEW_MODELS="$2"; shift 2 ;;
+        --new-model-gene-set)
+            NEW_MODEL_GENE_SET="$2"; shift 2 ;;
+        --use-existing-export)
+            USE_EXISTING_EXPORT=true; shift ;;
         --help|-h)
             cat << 'EOF'
 Multi-Dataset Pipeline Submission - ATAC-only
@@ -88,9 +97,16 @@ Usage: ./submit_datasets.sh [OPTIONS]
 
 Options:
   --dry-run             Preview jobs without submitting to SLURM
-  --datasets d1,d2      Submit only named datasets (comma-separated, no .config.R)
+  --datasets d1,d2      Submit only named datasets (comma-separated)
   --start-step N        Start pipeline from step N (default: 1)
   --stop-step N         Stop pipeline after step N (default: 4)
+  --new-models LIST     Opt-in extra models after features: none, all,
+                        xgboost, export, resnet, transformer
+  --new-model-gene-set SET
+                        Override gene set for new models: HVG, Random_genes, both
+  --use-existing-export
+                        Reuse an existing PyTorch export for ResNet/Transformer
+  --settings PATH       Use a submit_settings.sh outside the repo
   --help, -h            Show this help message
 
 Steps:
@@ -106,11 +122,23 @@ Examples:
   # Dry run to preview job chain
   ./submit_datasets.sh --dry-run
 
+  # Use an external settings file
+  ./submit_datasets.sh --settings /path/to/atac_submit_settings.sh
+
   # Submit only E7.5_rep1 and T_Cells starting from step 2
   ./submit_datasets.sh --datasets E7.5_rep1,T_Cells --start-step 2
 
   # Run only model training steps (3-4) for all datasets
   ./submit_datasets.sh --start-step 3 --stop-step 4
+
+  # Run through feature extraction, then submit ResNet
+  ./submit_datasets.sh --datasets E7.5_rep1 --stop-step 2 --new-models resnet
+
+  # Submit XGBoost + ResNet for existing feature outputs
+  ./submit_datasets.sh --datasets E7.5_rep1 --start-step 3 --stop-step 3 --new-models xgboost,resnet
+
+  # Submit ResNet using an export that was already created earlier
+  ./submit_datasets.sh --datasets E7.5_rep1 --start-step 3 --stop-step 3 --new-models resnet --use-existing-export
 EOF
             exit 0 ;;
         *)
@@ -118,15 +146,37 @@ EOF
     esac
 done
 
-# ─── Discover dataset configs ────────────────────────────────────────────────
-DATASET_DIR="${PIPELINE_DIR}/datasets"
-if [ ! -d "$DATASET_DIR" ]; then
-    echo "ERROR: Dataset directory not found: $DATASET_DIR"
+# ─── Load cluster settings ──────────────────────────────────────────────────
+if [ ! -f "$SETTINGS_FILE" ]; then
+    echo "ERROR: Settings file not found: $SETTINGS_FILE"
     echo ""
-    echo "Setup:"
-    echo "  mkdir -p datasets"
-    echo "  cp config_template.R datasets/MY_DATASET.config.R"
-    echo "  # Edit datasets/MY_DATASET.config.R with dataset-specific paths"
+    echo "Default location: $DEFAULT_SETTINGS_FILE"
+    echo "You can either:"
+    echo "  1. Copy submit_settings.template.sh to ${DEFAULT_SETTINGS_FILE}"
+    echo "  2. Pass --settings /path/to/submit_settings.sh"
+    echo "  3. Export SCMULTIPREDICT_SETTINGS=/path/to/submit_settings.sh"
+    exit 1
+fi
+source "$SETTINGS_FILE"
+
+# ─── Discover dataset configs ────────────────────────────────────────────────
+if [ -z "${CONFIGS_DIR:-}" ]; then
+    echo "ERROR: CONFIGS_DIR is not set in settings file: $SETTINGS_FILE"
+    echo ""
+    echo "Add to the settings file:"
+    echo "  CONFIGS_DIR=/path/to/your/configs/atac_only"
+    echo ""
+    echo "Expected layout:"
+    echo "  CONFIGS_DIR/SAMPLE_NAME/config.R"
+    exit 1
+fi
+
+if [ ! -d "$CONFIGS_DIR" ]; then
+    echo "ERROR: Configs directory not found: $CONFIGS_DIR"
+    echo ""
+    echo "Create it and add a config for each dataset:"
+    echo "  mkdir -p ${CONFIGS_DIR}/MY_DATASET"
+    echo "  cp R/config_template.R ${CONFIGS_DIR}/MY_DATASET/config.R"
     exit 1
 fi
 
@@ -134,7 +184,7 @@ CONFIG_FILES=()
 if [ -n "$SPECIFIC_DATASETS" ]; then
     IFS=',' read -ra DATASET_LIST <<< "$SPECIFIC_DATASETS"
     for ds in "${DATASET_LIST[@]}"; do
-        cfg="${DATASET_DIR}/${ds}.config.R"
+        cfg="${CONFIGS_DIR}/${ds}/config.R"
         if [ ! -f "$cfg" ]; then
             echo "ERROR: Config not found for dataset '${ds}': ${cfg}"
             exit 1
@@ -143,13 +193,14 @@ if [ -n "$SPECIFIC_DATASETS" ]; then
     done
 else
     shopt -s nullglob
-    CONFIG_FILES=(${DATASET_DIR}/*.config.R)
+    CONFIG_FILES=(${CONFIGS_DIR}/*/config.R)
     shopt -u nullglob
     if [ ${#CONFIG_FILES[@]} -eq 0 ]; then
-        echo "ERROR: No .config.R files found in $DATASET_DIR"
+        echo "ERROR: No config.R files found under $CONFIGS_DIR/*/config.R"
         echo ""
         echo "Create dataset configs:"
-        echo "  cp config_template.R datasets/MY_DATASET.config.R"
+        echo "  mkdir -p ${CONFIGS_DIR}/MY_DATASET"
+        echo "  cp R/config_template.R ${CONFIGS_DIR}/MY_DATASET/config.R"
         exit 1
     fi
 fi
@@ -167,6 +218,17 @@ if [ ${#ACTIVE_STEPS[@]} -eq 0 ]; then
     exit 1
 fi
 
+NEW_MODELS="$(echo "$NEW_MODELS" | tr '[:upper:]' '[:lower:]' | xargs)"
+NEW_MODEL_GENE_SET="$(echo "$NEW_MODEL_GENE_SET" | xargs)"
+USE_EXISTING_EXPORT="$(echo "$USE_EXISTING_EXPORT" | tr '[:upper:]' '[:lower:]' | xargs)"
+FEATURE_STEP=2
+NEW_MODELS_SCRIPT="$(cd "${PIPELINE_DIR}/.." && pwd)/submit_new_models.sh"
+if [ "$NEW_MODELS" != "none" ] && [ ! -x "$NEW_MODELS_SCRIPT" ]; then
+    echo "ERROR: new-model submission script is not executable: $NEW_MODELS_SCRIPT"
+    echo "Run: chmod +x $NEW_MODELS_SCRIPT"
+    exit 1
+fi
+
 # ─── Print submission plan ───────────────────────────────────────────────────
 echo ""
 echo "╔══════════════════════════════════════════════════════════════╗"
@@ -175,9 +237,17 @@ echo "║                  ATAC-only Pipeline                         ║"
 echo "╚══════════════════════════════════════════════════════════════╝"
 echo ""
 echo "  Pipeline dir:  $PIPELINE_DIR"
+echo "  Settings:      $SETTINGS_FILE"
 echo "  Partition:     $PARTITION"
 echo "  Conda env:     $CONDA_ENV_R"
 echo "  Log dir:       $LOG_BASE_DIR"
+echo "  New models:    $NEW_MODELS"
+if [ "$NEW_MODELS" != "none" ]; then
+echo "  Existing export: $USE_EXISTING_EXPORT"
+fi
+if [ -n "$NEW_MODEL_GENE_SET" ]; then
+echo "  New gene set:  $NEW_MODEL_GENE_SET"
+fi
 if $DRY_RUN; then
 echo "  Mode:          DRY RUN (no jobs submitted)"
 else
@@ -186,7 +256,7 @@ fi
 echo ""
 echo "  Datasets (${#CONFIG_FILES[@]}):"
 for cfg in "${CONFIG_FILES[@]}"; do
-    echo "    - $(basename "$cfg" .config.R)"
+    echo "    - $(basename "$(dirname "$cfg")")"
 done
 echo ""
 echo "  Steps (${#ACTIVE_STEPS[@]}):"
@@ -206,7 +276,7 @@ TOTAL_JOBS=0
 declare -A ALL_JOB_CHAINS
 
 for cfg in "${CONFIG_FILES[@]}"; do
-    dataset_name=$(basename "$cfg" .config.R)
+    dataset_name=$(basename "$(dirname "$cfg")")
     config_path=$(realpath "$cfg")
 
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
@@ -219,6 +289,7 @@ for cfg in "${CONFIG_FILES[@]}"; do
     mkdir -p "$dataset_log_dir"
 
     prev_job_id=""
+    feature_job_id=""
     job_chain=""
 
     for step_num in "${ACTIVE_STEPS[@]}"; do
@@ -265,7 +336,35 @@ for cfg in "${CONFIG_FILES[@]}"; do
         fi
 
         job_chain="${job_chain:+$job_chain → }${prev_job_id}"
+        if [ "$step_num" -eq "$FEATURE_STEP" ]; then
+            feature_job_id="$prev_job_id"
+        fi
     done
+
+    if [ "$NEW_MODELS" != "none" ]; then
+        new_model_args=(
+            --arm atac_only
+            --datasets "$dataset_name"
+            --models "$NEW_MODELS"
+            --settings "$SETTINGS_FILE"
+        )
+        if [ -n "$feature_job_id" ]; then
+            new_model_args+=(--after "$feature_job_id")
+        fi
+        if [ -n "$NEW_MODEL_GENE_SET" ]; then
+            new_model_args+=(--gene-set "$NEW_MODEL_GENE_SET")
+        fi
+        if $USE_EXISTING_EXPORT; then
+            new_model_args+=(--use-existing-export)
+        fi
+        if $DRY_RUN; then
+            new_model_args+=(--dry-run)
+        fi
+
+        echo "    New models: $NEW_MODELS"
+        "$NEW_MODELS_SCRIPT" "${new_model_args[@]}"
+        job_chain="${job_chain:+$job_chain → }new_models($NEW_MODELS)"
+    fi
 
     echo "    Chain: $job_chain"
     echo ""
